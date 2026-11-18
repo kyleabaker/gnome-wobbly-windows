@@ -1,14 +1,17 @@
 {
   "name": "gnome-wobbly-windows",
   "version": "1.0.0",
-  "description": "Wobbly windows effect for GNOME Shell. Mimics the Compiz plugin engine to render the Wobby Windows feature.",
+  "description": "Wobbly windows effect for GNOME Shell. Mimics the Compiz plugin engine to render the Wobbly Windows feature.",
   "main": "extension.js",
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test --import ./tests/helpers/register.js 'tests/**/*.test.js'",
+    "test:gi": "gjs -m tests/integration/gjs-gi.mjs",
+    "test:compositor": "./tests/integration/compositor-test.sh",
+    "test:integration": "npm run test:gi && npm run test:compositor",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "format": "prettier --write '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'"
+    "format": "prettier --write '**/*.{js,mjs,ts,xml,html,json,css,scss,yaml,yml,md}'"
   },
   "repository": {
     "type": "git",
@@ -24,12 +27,10 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@prettier/plugin-xml": "^3.4.2",
-    "eslint": "^10.12.0",
+    "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.8",
-    "eslint-plugin-prettier": "^5.5.6",
-    "prettier": "^3.9.9"
-  },
-  "dependencies": {
-    "npm-check-updates": "^23.1.0"
+    "eslint-plugin-prettier": "^5.5.7",
+    "npm-check-updates": "^23.1.1",
+    "prettier": "^3.10.1"
   }
 }

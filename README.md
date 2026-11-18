@@ -56,6 +56,15 @@ To build and install this extension from source, ensure you have the standard bu
 
 Run these commands from the project root directory:
 
+- **Run linter and tests:** Verifies code formatting, ESLint rules, and unit/fuzz test suites.
+  ```bash
+  npm run lint
+  npm test
+  ```
+- **Run GNOME Shell integration tests:** Exercises real GJS/GI typelibs, GSettings reconciliation, and a live headless GNOME Shell compositor session (requires `gjs`, `gnome-shell`, `dbus-run-session`).
+  ```bash
+  npm run test:integration
+  ```
 - **Build the package:** Creates a distributable `.zip` file in the `dist/` folder.
   ```bash
   make -f tools/Makefile
