@@ -24,13 +24,19 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y jq glib2.0-dev zip gnome-shell
+          sudo apt-get install -y jq glib2.0-dev zip
 
       - name: Install NPM Dependencies
         run: npm ci
 
-      - name: Check Code Formatting (Lint)
-        run: npx prettier --check '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'
+      - name: Check Code Formatting
+        run: npx prettier --check '**/*.{js,mjs,ts,xml,html,json,css,scss,yaml,yml,md}'
+
+      - name: Run Linter
+        run: npm run lint
+
+      - name: Run Tests
+        run: npm test
 
       - name: Build Extension
         run: make -f tools/Makefile
@@ -40,8 +46,8 @@ jobs:
         run: |
           UUID=$(jq -r .uuid metadata.json)
           VERSION=$(jq -r .version metadata.json)
-          echo "uuid=$UUID" >> $GITHUB_OUTPUT
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "uuid=$UUID" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         id: create_release

@@ -1,0 +1,256 @@
+'use strict';
+
+import { describe, it, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+
+import Meta from 'gi://Meta';
+import Adw from 'gi://Adw';
+import Gtk from 'gi://Gtk';
+
+import GnomeWobblyWindowsExtension from '../extension.js';
+import Prefs from '../prefs.js';
+import { DEFAULT_SETTINGS } from '../src/settings/data.js';
+import {
+  MockActor,
+  MockGioSettings,
+  resetGlobalState,
+} from './helpers/gjs-mocks.js';
+
+function createWindowWithActor({
+  width = 800,
+  height = 600,
+  x = 100,
+  y = 100,
+  maxH = false,
+  maxV = false,
+  monitor = 0,
+} = {}) {
+  let frameRect = { x, y, width, height };
+  const metaWindow = {
+    maximized_horizontally: maxH,
+    maximized_vertically: maxV,
+    get_frame_rect: () => frameRect,
+    setFrameRect: (rect) => {
+      frameRect = rect;
+    },
+    get_monitor: () => monitor,
+  };
+  const actor = new MockActor({ width, height, x, y, metaWindow });
+  metaWindow.get_compositor_private = () => actor;
+  return { metaWindow, actor };
+}
+
+describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
+  beforeEach(() => {
+    resetGlobalState();
+  });
+
+  describe('GnomeWobblyWindowsExtension', () => {
+    it('attaches and ends WobblyEffect on window move grab operations', () => {
+      const ext = new GnomeWobblyWindowsExtension();
+      ext.enable();
+
+      const { metaWindow, actor } = createWindowWithActor();
+      global.set_window_actors([actor]);
+
+      global.display.emit('grab-op-begin', metaWindow, Meta.GrabOp.MOVING);
+      const effect = actor.get_effect('gnome-wobbly-windows');
+      assert.ok(effect);
+      assert.equal(effect.operationType, 'move');
+
+      global.display.emit('grab-op-end', metaWindow, Meta.GrabOp.MOVING);
+      assert.equal(effect.ended, true);
+
+      ext.disable();
+      assert.equal(actor.get_effect('gnome-wobbly-windows'), null);
+    });
+
+    it('attaches ResizeEffect only when RESIZE_EFFECT is enabled', () => {
+      const settings = new MockGioSettings({ 'resize-effect': false });
+      const ext = new GnomeWobblyWindowsExtension(settings);
+      ext.enable();
+
+      const { metaWindow, actor } = createWindowWithActor();
+
+      global.display.emit('grab-op-begin', metaWindow, Meta.GrabOp.RESIZING_SE);
+      assert.equal(actor.get_effect('gnome-wobbly-windows'), null);
+
+      settings.set_boolean('resize-effect', true);
+      global.display.emit('grab-op-begin', metaWindow, Meta.GrabOp.RESIZING_SE);
+      const effect = actor.get_effect('gnome-wobbly-windows');
+      assert.ok(effect);
+      assert.equal(effect.operationType, Meta.GrabOp.RESIZING_SE);
+
+      ext.disable();
+    });
+
+    it('respects MAXIMIZE_EFFECT for both maximize and unmaximize and handles invalid monitor index (HIGH-04, MED-04)', () => {
+      const settings = new MockGioSettings({ 'maximize-effect': true });
+      const ext = new GnomeWobblyWindowsExtension(settings);
+      ext.enable();
+
+      const { actor } = createWindowWithActor({
+        maxH: true,
+        maxV: true,
+      });
+
+      // Unmaximize via size-change should attach WobblyEffect and not pollute actor with sourceRect expando
+      global.window_manager.emit(
+        'size-change',
+        actor,
+        Meta.SizeChange.UNMAXIMIZE,
+        null,
+        null
+      );
+      assert.equal('sourceRect' in actor, false);
+      const unmaxEffect = actor.get_effect('gnome-wobbly-windows');
+      assert.ok(unmaxEffect);
+      assert.equal(unmaxEffect.operationType, 'unmaximized');
+
+      // When MAXIMIZE_EFFECT is false, UNMAXIMIZE should not attach an effect
+      ext.destroyActorEffect(actor);
+      settings.set_boolean('maximize-effect', false);
+      global.window_manager.emit(
+        'size-change',
+        actor,
+        Meta.SizeChange.UNMAXIMIZE,
+        null,
+        null
+      );
+      assert.equal(actor.get_effect('gnome-wobbly-windows'), null);
+
+      // Vertical maximize with invalid monitor index (-1) must not throw TypeError
+      settings.set_boolean('maximize-effect', true);
+      const { actor: vActor, metaWindow: vWin } = createWindowWithActor({
+        maxH: false,
+        maxV: true,
+        monitor: -1,
+      });
+      global.window_manager.emit(
+        'size-change',
+        vActor,
+        Meta.SizeChange.MAXIMIZE,
+        null,
+        null
+      );
+      vWin.setFrameRect({ x: 0, y: 0, width: 800, height: 1080 });
+      assert.doesNotThrow(() => {
+        global.window_manager.emit('size-changed', vActor);
+      });
+
+      // Vertical maximize on valid monitor 0 attaches 'maximized' WobblyEffect
+      const { actor: vActor2, metaWindow: vWin2 } = createWindowWithActor({
+        maxH: false,
+        maxV: true,
+        monitor: 0,
+      });
+      global.window_manager.emit(
+        'size-change',
+        vActor2,
+        Meta.SizeChange.MAXIMIZE,
+        null,
+        null
+      );
+      vWin2.setFrameRect({ x: 100, y: 0, width: 800, height: 1080 });
+      global.window_manager.emit('size-changed', vActor2);
+      const maxEffect = vActor2.get_effect('gnome-wobbly-windows');
+      assert.ok(maxEffect);
+      assert.equal(maxEffect.operationType, 'maximized');
+
+      ext.disable();
+    });
+
+    it('reconciles pre-existing fractional or out-of-range settings during enable()', () => {
+      const settings = new MockGioSettings({
+        'x-tiles': 6.37,
+        'y-tiles': 8.71,
+        mass: 150.0,
+      });
+      const ext = new GnomeWobblyWindowsExtension(settings);
+      ext.enable();
+
+      assert.equal(settings.get_double('x-tiles'), 6);
+      assert.equal(settings.get_double('y-tiles'), 9);
+      assert.equal(settings.get_double('mass'), 80);
+
+      ext.disable();
+    });
+  });
+
+  describe('Prefs Window', () => {
+    it('populates preferences, rounds slider adjustments, and resets all controls without crashing (HIGH-01, CRIT-01)', () => {
+      const gioSettings = new MockGioSettings({
+        friction: 8.0,
+        'spring-k': 9.0,
+        'speedup-factor-divider': 30.0,
+        mass: 50.0,
+        'x-tiles': 12.0,
+        'y-tiles': 14.0,
+        'maximize-effect': false,
+        'resize-effect': true,
+        'enable-logging': true,
+      });
+      const prefs = new Prefs(gioSettings);
+      const window = new Gtk.Window();
+
+      prefs.fillPreferencesWindow(window);
+
+      // Simulate user dragging integer slider (X Tiles) to a fractional float value
+      prefs.xTilesSlider.set_value(9.43);
+      prefs.xTilesSlider.emit('value-changed');
+      assert.equal(
+        gioSettings.get_double('x-tiles'),
+        9,
+        '0-digit slider must round fractional value to integer'
+      );
+
+      // Simulate user dragging 1-digit slider (Friction)
+      prefs.frictionSlider.set_value(4.26);
+      prefs.frictionSlider.emit('value-changed');
+      assert.equal(gioSettings.get_double('friction'), 4.3);
+
+      // Simulate clicking the Reset button in the header bar (regression test for HIGH-01)
+      const resetButton = prefs.findWidgetByType(
+        window.get_content(),
+        Gtk.Button
+      );
+      assert.ok(resetButton);
+      assert.doesNotThrow(() => {
+        resetButton.emit('clicked');
+      });
+
+      assert.equal(
+        gioSettings.get_double('friction'),
+        DEFAULT_SETTINGS.FRICTION
+      );
+      assert.equal(
+        gioSettings.get_double('spring-k'),
+        DEFAULT_SETTINGS.SPRING_K
+      );
+      assert.equal(
+        gioSettings.get_double('speedup-factor-divider'),
+        DEFAULT_SETTINGS.SPEEDUP_FACTOR
+      );
+      assert.equal(gioSettings.get_double('mass'), DEFAULT_SETTINGS.MASS);
+      assert.equal(gioSettings.get_double('x-tiles'), DEFAULT_SETTINGS.X_TILES);
+      assert.equal(gioSettings.get_double('y-tiles'), DEFAULT_SETTINGS.Y_TILES);
+      assert.equal(
+        gioSettings.get_boolean('maximize-effect'),
+        DEFAULT_SETTINGS.MAXIMIZE_EFFECT
+      );
+      assert.equal(
+        gioSettings.get_boolean('resize-effect'),
+        DEFAULT_SETTINGS.RESIZE_EFFECT
+      );
+      assert.equal(
+        gioSettings.get_boolean('enable-logging'),
+        DEFAULT_SETTINGS.ENABLE_LOGGING
+      );
+      assert.equal(prefs.enableLoggingSwitch.get_active(), false);
+
+      // Verify findWidgetByType handles null or non-iterable parent safely (HIGH-04)
+      assert.equal(prefs.findWidgetByType(null, Adw.HeaderBar), null);
+      assert.equal(prefs.findWidgetByType({}, Adw.HeaderBar), null);
+    });
+  });
+});

@@ -3,6 +3,8 @@
  *
  * Copyright (C) 2020
  *     Mauro Pepe <https://github.com/hermes83/compiz-windows-effect>
+ * Copyright (C) 2025
+ *     Kyle Baker <https://github.com/kyleabaker/gnome-wobbly-windows>
  *
  * This file is part of the gnome-shell extension gnome-wobbly-windows.
  *
@@ -28,7 +30,12 @@ import Gtk from 'gi://Gtk';
 
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-import { createSettingsData } from './src/settings/data.js';
+import {
+  createSettingsData,
+  DEFAULT_SETTINGS,
+  reconcileSettings,
+  SETTINGS_RANGES,
+} from './src/settings/data.js';
 
 /**
  * Preferences window
@@ -43,7 +50,9 @@ export default class Prefs extends ExtensionPreferences {
    * @param {Gtk.Window} window
    */
   fillPreferencesWindow(window) {
-    const settingsData = createSettingsData(this.getSettings());
+    const settings = this.getSettings();
+    reconcileSettings(settings);
+    const settingsData = createSettingsData(settings);
 
     const width = 750;
     const height = 580;
@@ -58,33 +67,33 @@ export default class Prefs extends ExtensionPreferences {
       group1,
       'Friction',
       settingsData.FRICTION,
-      1.0,
-      10.0,
-      1
+      SETTINGS_RANGES.FRICTION.min,
+      SETTINGS_RANGES.FRICTION.max,
+      SETTINGS_RANGES.FRICTION.digits
     );
     this.springKSlider = this.addSlider(
       group1,
       'Spring',
       settingsData.SPRING_K,
-      1.0,
-      10.0,
-      1
+      SETTINGS_RANGES.SPRING_K.min,
+      SETTINGS_RANGES.SPRING_K.max,
+      SETTINGS_RANGES.SPRING_K.digits
     );
     this.speedupFactor = this.addSlider(
       group1,
       'Speedup Factor',
       settingsData.SPEEDUP_FACTOR,
-      2.0,
-      40.0,
-      1
+      SETTINGS_RANGES.SPEEDUP_FACTOR.min,
+      SETTINGS_RANGES.SPEEDUP_FACTOR.max,
+      SETTINGS_RANGES.SPEEDUP_FACTOR.digits
     );
     this.massSlider = this.addSlider(
       group1,
       'Mass',
       settingsData.MASS,
-      20.0,
-      80.0,
-      0
+      SETTINGS_RANGES.MASS.min,
+      SETTINGS_RANGES.MASS.max,
+      SETTINGS_RANGES.MASS.digits
     );
     page.add(group1);
 
@@ -94,17 +103,17 @@ export default class Prefs extends ExtensionPreferences {
       group2,
       'X Tiles',
       settingsData.X_TILES,
-      3.0,
-      20.0,
-      0
+      SETTINGS_RANGES.X_TILES.min,
+      SETTINGS_RANGES.X_TILES.max,
+      SETTINGS_RANGES.X_TILES.digits
     );
     this.yTilesSlider = this.addSlider(
       group2,
       'Y Tiles',
       settingsData.Y_TILES,
-      3.0,
-      20.0,
-      0
+      SETTINGS_RANGES.Y_TILES.min,
+      SETTINGS_RANGES.Y_TILES.max,
+      SETTINGS_RANGES.Y_TILES.digits
     );
     this.maximizeEffectSwitch = this.addBooleanSwitch(
       group2,
@@ -144,15 +153,15 @@ export default class Prefs extends ExtensionPreferences {
     button.set_icon_name('edit-clear');
 
     button.connect('clicked', () => {
-      settingsData.FRICTION.set(3.5);
-      settingsData.SPRING_K.set(3.8);
-      settingsData.SPEEDUP_FACTOR.set(12.0);
-      settingsData.MASS.set(70.0);
-      settingsData.X_TILES.set(6.0);
-      settingsData.Y_TILES.set(6.0);
-      settingsData.MAXIMIZE_EFFECT.set(true);
-      settingsData.RESIZE_EFFECT.set(false);
-      settingsData.ENABLE_LOGGING.set(false);
+      settingsData.FRICTION.set(DEFAULT_SETTINGS.FRICTION);
+      settingsData.SPRING_K.set(DEFAULT_SETTINGS.SPRING_K);
+      settingsData.SPEEDUP_FACTOR.set(DEFAULT_SETTINGS.SPEEDUP_FACTOR);
+      settingsData.MASS.set(DEFAULT_SETTINGS.MASS);
+      settingsData.X_TILES.set(DEFAULT_SETTINGS.X_TILES);
+      settingsData.Y_TILES.set(DEFAULT_SETTINGS.Y_TILES);
+      settingsData.MAXIMIZE_EFFECT.set(DEFAULT_SETTINGS.MAXIMIZE_EFFECT);
+      settingsData.RESIZE_EFFECT.set(DEFAULT_SETTINGS.RESIZE_EFFECT);
+      settingsData.ENABLE_LOGGING.set(DEFAULT_SETTINGS.ENABLE_LOGGING);
 
       this.frictionSlider.set_value(settingsData.FRICTION.get());
       this.springKSlider.set_value(settingsData.SPRING_K.get());
@@ -162,7 +171,7 @@ export default class Prefs extends ExtensionPreferences {
       this.yTilesSlider.set_value(settingsData.Y_TILES.get());
       this.maximizeEffectSwitch.set_active(settingsData.MAXIMIZE_EFFECT.get());
       this.resizeEffectSwitch.set_active(settingsData.RESIZE_EFFECT.get());
-      this.enableLoggingSwitch.set_value(settingsData.ENABLE_LOGGING.get());
+      this.enableLoggingSwitch.set_active(settingsData.ENABLE_LOGGING.get());
     });
 
     const header = this.findWidgetByType(window.get_content(), Adw.HeaderBar);
@@ -193,9 +202,10 @@ export default class Prefs extends ExtensionPreferences {
     scale.set_value(settingsData.get());
     scale.set_size_request(400, 15);
 
+    const factor = 10 ** decimalDigits;
     scale.connect('value-changed', (sw) => {
-      const newval = sw.get_value();
-      if (newval != settingsData.get()) {
+      const newval = Math.round(sw.get_value() * factor) / factor;
+      if (newval !== settingsData.get()) {
         settingsData.set(newval);
       }
     });
@@ -222,7 +232,7 @@ export default class Prefs extends ExtensionPreferences {
 
     gtkSwitch.connect('state-set', (sw) => {
       const newval = sw.get_active();
-      if (newval != settingsData.get()) {
+      if (newval !== settingsData.get()) {
         settingsData.set(newval);
       }
     });
@@ -242,6 +252,10 @@ export default class Prefs extends ExtensionPreferences {
    * @param {object} type
    */
   findWidgetByType(parent, type) {
+    if (!parent || typeof parent[Symbol.iterator] !== 'function') {
+      return null;
+    }
+
     for (const child of [...parent]) {
       if (child instanceof type) return child;
 

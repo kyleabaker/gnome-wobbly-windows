@@ -31,6 +31,7 @@ import GObject from 'gi://GObject';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { WobblyModel } from '../models/wobbly.js';
+import { DEFAULT_SETTINGS, sanitizeNumericSetting } from '../settings/data.js';
 
 /**
  * Wobbly effect: wobbly windows effect for GNOME Shell. Based on the
@@ -52,16 +53,17 @@ export class WobblyEffect extends Clutter.DeformEffect {
    *
    * @constructor
    * @description Constructor for the WobblyEffect class.
-   * @param {object} params - Parameters for the effect.
+   * @param {object} [params={}] - Parameters for the effect.
    */
   _init(params = {}) {
     super._init();
     this._destroyed = false;
+    this._actor = null;
+    this._dirty = true;
 
     this.operationType = params.op;
     this.settingsData = params.settingsData;
 
-    this.paintEvent = null;
     this.moveEvent = null;
     this.newFrameEvent = null;
     this.completedEvent = null;
@@ -74,35 +76,51 @@ export class WobblyEffect extends Clutter.DeformEffect {
     this.deltaY = 0;
     this.mouseX = 0;
     this.mouseY = 0;
-    this.msecOld = 0;
-
-    this.actorX = 0;
-    this.actorY = 0;
+    this.msecOld = null;
 
     this.wobblyModel = null;
     this.stride = 0;
     this.coeff = null;
     this.deformedX = null;
     this.deformedY = null;
-    this.tilesX = 0;
-    this.tilesY = 0;
     this.invWidth = 0;
     this.invHeight = 0;
     this.timeAccumulator = 0;
 
-    this.FRICTION = this.settingsData?.FRICTION?.get?.() || 3.5;
-    this.SPRING_K = this.settingsData?.SPRING_K?.get?.() || 3.8;
-    this.SPEEDUP_FACTOR = this.settingsData?.SPEEDUP_FACTOR?.get?.() || 12.0;
-    this.MASS = this.settingsData?.MASS?.get?.() || 70.0;
+    this.FRICTION = sanitizeNumericSetting(
+      'FRICTION',
+      this.settingsData?.FRICTION?.get?.()
+    );
+    this.SPRING_K = sanitizeNumericSetting(
+      'SPRING_K',
+      this.settingsData?.SPRING_K?.get?.()
+    );
+    this.SPEEDUP_FACTOR = sanitizeNumericSetting(
+      'SPEEDUP_FACTOR',
+      this.settingsData?.SPEEDUP_FACTOR?.get?.()
+    );
+    this.MASS = sanitizeNumericSetting(
+      'MASS',
+      this.settingsData?.MASS?.get?.()
+    );
     this.X_TILES =
       'maximized' === this.operationType
         ? 10
-        : this.settingsData?.X_TILES?.get?.() || 6.0;
+        : sanitizeNumericSetting(
+            'X_TILES',
+            this.settingsData?.X_TILES?.get?.()
+          );
     this.Y_TILES =
       'maximized' === this.operationType
         ? 10
-        : this.settingsData?.Y_TILES?.get?.() || 6.0;
-    this.ENABLE_LOGGING = this.settingsData?.ENABLE_LOGGING?.get?.() || false;
+        : sanitizeNumericSetting(
+            'Y_TILES',
+            this.settingsData?.Y_TILES?.get?.()
+          );
+    this.ENABLE_LOGGING = Boolean(
+      this.settingsData?.ENABLE_LOGGING?.get?.() ??
+      DEFAULT_SETTINGS.ENABLE_LOGGING
+    );
 
     this.set_n_tiles(this.X_TILES, this.Y_TILES);
 
@@ -111,22 +129,39 @@ export class WobblyEffect extends Clutter.DeformEffect {
   }
 
   /**
+   * Log debug message when logging is enabled.
+   *
+   * @param {string} message
+   */
+  _log(message) {
+    if (this.ENABLE_LOGGING) {
+      console.log(`[gnome-wobbly-windows] ${message}`);
+    }
+  }
+
+  /**
    * Set the actor for the effect.
    *
-   * @param {Clutter.Actor} actor
+   * @param {Clutter.Actor | null} actor
    */
   vfunc_set_actor(actor) {
     super.vfunc_set_actor(actor);
 
-    if (actor && !this.initialized) {
+    if (!actor) {
+      if (this.initialized && !this._destroyed) {
+        this.destroy();
+      }
+      return;
+    }
+
+    if (!this.initialized) {
       this.initialized = true;
+      this._actor = actor;
 
       [this.width, this.height] = actor.get_size();
       [this.newX, this.newY] = actor.get_position();
-      [this.actorX, this.actorY] = [this.newX, this.newY];
       [this.oldX, this.oldY] = [this.newX, this.newY];
       [this.mouseX, this.mouseY] = global.get_pointer();
-      [this.tilesX, this.tilesY] = [this.X_TILES + 0.1, this.Y_TILES + 0.1];
       this.invWidth = this.width > 0 ? 1 / this.width : 0;
       this.invHeight = this.height > 0 ? 1 / this.height : 0;
 
@@ -142,33 +177,35 @@ export class WobblyEffect extends Clutter.DeformEffect {
 
       for (let y = 0; y <= this.Y_TILES; y++) {
         const ty = y / this.Y_TILES;
-        const ty1 = (1 - ty) ** 3;
-        const ty2 = ty * (1 - ty) ** 2;
-        const ty3 = ty ** 2 * (1 - ty);
+        const invTy = 1 - ty;
+        const ty1 = invTy ** 3;
+        const ty2 = 3 * ty * invTy ** 2;
+        const ty3 = 3 * ty ** 2 * invTy;
         const ty4 = ty ** 3;
 
         for (let x = 0; x <= this.X_TILES; x++) {
           const tx = x / this.X_TILES;
-          const tx1 = (1 - tx) ** 3;
-          const tx2 = tx * (1 - tx) ** 2;
-          const tx3 = tx ** 2 * (1 - tx);
+          const invTx = 1 - tx;
+          const tx1 = invTx ** 3;
+          const tx2 = 3 * tx * invTx ** 2;
+          const tx3 = 3 * tx ** 2 * invTx;
           const tx4 = tx ** 3;
 
           this.coeff[cIdx] = tx1 * ty1;
-          this.coeff[cIdx + 1] = 3 * tx2 * ty1;
-          this.coeff[cIdx + 2] = 3 * tx3 * ty1;
+          this.coeff[cIdx + 1] = tx2 * ty1;
+          this.coeff[cIdx + 2] = tx3 * ty1;
           this.coeff[cIdx + 3] = tx4 * ty1;
-          this.coeff[cIdx + 4] = 3 * tx1 * ty2;
-          this.coeff[cIdx + 5] = 9 * tx2 * ty2;
-          this.coeff[cIdx + 6] = 9 * tx3 * ty2;
-          this.coeff[cIdx + 7] = 3 * tx4 * ty2;
-          this.coeff[cIdx + 8] = 3 * tx1 * ty3;
-          this.coeff[cIdx + 9] = 9 * tx2 * ty3;
-          this.coeff[cIdx + 10] = 9 * tx3 * ty3;
-          this.coeff[cIdx + 11] = 3 * tx4 * ty3;
+          this.coeff[cIdx + 4] = tx1 * ty2;
+          this.coeff[cIdx + 5] = tx2 * ty2;
+          this.coeff[cIdx + 6] = tx3 * ty2;
+          this.coeff[cIdx + 7] = tx4 * ty2;
+          this.coeff[cIdx + 8] = tx1 * ty3;
+          this.coeff[cIdx + 9] = tx2 * ty3;
+          this.coeff[cIdx + 10] = tx3 * ty3;
+          this.coeff[cIdx + 11] = tx4 * ty3;
           this.coeff[cIdx + 12] = tx1 * ty4;
-          this.coeff[cIdx + 13] = 3 * tx2 * ty4;
-          this.coeff[cIdx + 14] = 3 * tx3 * ty4;
+          this.coeff[cIdx + 13] = tx2 * ty4;
+          this.coeff[cIdx + 14] = tx3 * ty4;
           this.coeff[cIdx + 15] = tx4 * ty4;
 
           this.deformedX[pIdx] = tx * this.width;
@@ -218,6 +255,10 @@ export class WobblyEffect extends Clutter.DeformEffect {
         this.destroy()
       );
       this.timerId.start();
+
+      this._log(
+        `WobblyEffect started (op=${this.operationType}, size=${this.width}x${this.height}, tiles=${this.X_TILES}x${this.Y_TILES})`
+      );
     }
   }
 
@@ -240,12 +281,19 @@ export class WobblyEffect extends Clutter.DeformEffect {
 
     if (this.overviewShowingEvent) {
       Main.overview?.disconnect(this.overviewShowingEvent);
+      this.overviewShowingEvent = null;
     }
 
     if (this.timerId) {
       this.timerId.stop();
-      if (this.completedEvent) this.timerId.disconnect(this.completedEvent);
-      if (this.newFrameEvent) this.timerId.disconnect(this.newFrameEvent);
+      if (this.completedEvent) {
+        this.timerId.disconnect(this.completedEvent);
+        this.completedEvent = null;
+      }
+      if (this.newFrameEvent) {
+        this.timerId.disconnect(this.newFrameEvent);
+        this.newFrameEvent = null;
+      }
       this.timerId = null;
     }
 
@@ -256,12 +304,21 @@ export class WobblyEffect extends Clutter.DeformEffect {
     this.deformedY = null;
     this.timeAccumulator = 0;
 
-    const actor = this.get_actor();
+    const currentActor = this.get_actor();
+    const actor = currentActor || this._actor;
+    this._actor = null;
+
     if (actor && !actor.is_destroyed()) {
-      if (this.paintEvent) actor.disconnect(this.paintEvent);
-      if (this.moveEvent) actor.disconnect(this.moveEvent);
-      actor.remove_effect(this);
+      if (this.moveEvent) {
+        actor.disconnect(this.moveEvent);
+        this.moveEvent = null;
+      }
+      if (currentActor === actor) {
+        actor.remove_effect(this);
+      }
     }
+
+    this._log(`WobblyEffect destroyed (op=${this.operationType})`);
   }
 
   /**
@@ -272,6 +329,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
   // eslint-disable-next-line no-unused-vars
   on_end_event(_actor) {
     this.ended = true;
+    this._log(`WobblyEffect ended (op=${this.operationType})`);
   }
 
   /**
@@ -283,40 +341,52 @@ export class WobblyEffect extends Clutter.DeformEffect {
    */
   // eslint-disable-next-line no-unused-vars
   on_move_event(actor, _allocation, _flags) {
-    if (!actor || actor.is_destroyed() || !this.wobblyModel) return;
+    if (
+      this._destroyed ||
+      !actor ||
+      actor.is_destroyed() ||
+      !this.wobblyModel
+    ) {
+      return;
+    }
 
     [this.oldX, this.oldY] = [this.newX, this.newY];
     [this.newX, this.newY] = actor.get_position();
 
     const deltaX = this.newX - this.oldX;
     const deltaY = this.newY - this.oldY;
+    if (deltaX === 0 && deltaY === 0) return;
+
     this.deltaX -= deltaX;
     this.deltaY -= deltaY;
+    this._dirty = true;
 
-    this.wobblyModel?.move(deltaX, deltaY);
+    this.wobblyModel.move(deltaX, deltaY);
   }
 
   /**
-   * Update the effect.
+   * Update the effect on each timeline frame.
    *
    * @param {Clutter.Timeline} timer
    * @param {number} msec
    */
   on_new_frame_event(timer, msec) {
+    if (this._destroyed || !this.wobblyModel) return;
+
     const actor = this.get_actor();
     if (!actor || actor.is_destroyed()) {
       this.destroy();
       return;
     }
 
-    if (this.ended && !this.wobblyModel?.movement) {
+    if (this.ended && !this.wobblyModel.movement) {
       this.destroy();
       return;
     }
 
     let numSteps;
-    if (this.msecOld > 0) {
-      const elapsed = msec - this.msecOld;
+    if (this.msecOld !== null) {
+      const elapsed = Math.max(0, msec - this.msecOld);
       this.timeAccumulator += elapsed / this.SPEEDUP_FACTOR;
       numSteps = Math.floor(this.timeAccumulator);
       if (numSteps > 4) {
@@ -332,7 +402,13 @@ export class WobblyEffect extends Clutter.DeformEffect {
 
     if (numSteps > 0) {
       this.wobblyModel.step(numSteps);
+      this._dirty = true;
     }
+
+    if (!this._dirty) {
+      return;
+    }
+    this._dirty = false;
 
     const obj = this.wobblyModel.objects;
     const coeff = this.coeff;
@@ -363,13 +439,19 @@ export class WobblyEffect extends Clutter.DeformEffect {
    *
    * @param {number} w
    * @param {number} h
-   * @param {Clutter.Vertex}
+   * @param {Clutter.Vertex} v
    */
   vfunc_deform_vertex(w, h, v) {
-    if (!this.deformedX) return;
+    if (!this.deformedX || !this.deformedY || !v) return;
 
-    const ix = Math.min(Math.max(0, (v.tx * this.tilesX) >> 0), this.X_TILES);
-    const iy = Math.min(Math.max(0, (v.ty * this.tilesY) >> 0), this.Y_TILES);
+    const ix = Math.min(
+      Math.max(0, (v.tx * this.X_TILES + 0.5) >> 0),
+      this.X_TILES
+    );
+    const iy = Math.min(
+      Math.max(0, (v.ty * this.Y_TILES + 0.5) >> 0),
+      this.Y_TILES
+    );
 
     const idx = iy * this.stride + ix;
     const x = this.deformedX[idx];
