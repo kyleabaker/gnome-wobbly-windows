@@ -27,7 +27,7 @@ GNOME_EXTENSIONS := gnome-extensions
 METADATA := metadata.json
 DIST_DIR := ./dist
 SCHEMAS_DIR := schemas
-DIST_FILES := assets schemas src extension.js LICENSE metadata.json prefs.js README.md
+DIST_FILES := schemas src extension.js LICENSE metadata.json prefs.js README.md
 
 # Colors for logging
 BLUE := \033[1;34m
@@ -73,12 +73,14 @@ clean:
 	rm -rf "$(DIST_DIR)"
 
 # Format code
-format: check clean
+format: check
 	@$(call log_info,Formatting code...)
 	$(NPM) run format
 
-# Lint code
-lint: format
+# Lint and check formatting
+lint: check
+	@$(call log_info,Checking formatting...)
+	$(NPM) run format:check
 	@$(call log_info,Running lint...)
 	$(NPM) run lint
 
@@ -87,7 +89,7 @@ test: lint
 	@$(call log_info,Running tests...)
 	$(NPM) test
 
-# Run GJS GI and headless GNOME Shell compositor integration tests
+# Run GJS and headless GNOME Shell compositor integration tests
 integration: schemas
 	@$(call log_info,Running GJS and GNOME Shell compositor integration tests...)
 	$(NPM) run test:integration
@@ -100,7 +102,7 @@ schemas: check
 	fi
 
 # Prepare dist folder
-build: test schemas
+build: clean test schemas
 	@$(call log_info,Preparing dist folder...)
 	mkdir -p "$(DIST_DIR)"
 	@for path in $(DIST_FILES); do \

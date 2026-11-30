@@ -151,7 +151,7 @@ run_compositor_pass() {
     WL_NAME=$(basename "$WL_SOCKET")
 
     # Launch a real GTK4 client window on the live Wayland display and exercise maximize -> unmaximize -> close
-    WAYLAND_DISPLAY="$WL_NAME" GDK_BACKEND=wayland gjs -c "
+    WAYLAND_DISPLAY="$WL_NAME" GDK_BACKEND=wayland GTK_A11Y=none gjs -c "
       imports.gi.versions.Gtk = \"4.0\";
       const Gtk = imports.gi.Gtk;
       const GLib = imports.gi.GLib;
@@ -163,26 +163,43 @@ run_compositor_pass() {
           default_height: 480,
           title: \"Wobbly Compositor Client\"
         });
-        win.present();
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 350, () => {
-          win.maximize();
-          return GLib.SOURCE_REMOVE;
+        let phase = \"initial\";
+        win.connect(\"map\", () => {
+          if (phase !== \"initial\") return;
+          phase = \"maximizing\";
+          GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+            win.maximize();
+            return GLib.SOURCE_REMOVE;
+          });
         });
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 850, () => {
-          win.unmaximize();
-          return GLib.SOURCE_REMOVE;
+        win.connect(\"notify::maximized\", () => {
+          if (phase === \"maximizing\" && win.maximized) {
+            phase = \"unmaximizing\";
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+              win.unmaximize();
+              return GLib.SOURCE_REMOVE;
+            });
+          } else if (phase === \"unmaximizing\" && !win.maximized) {
+            phase = \"closing\";
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+              win.close();
+              app.quit();
+              return GLib.SOURCE_REMOVE;
+            });
+          }
         });
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1350, () => {
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 5000, () => {
           win.close();
           app.quit();
           return GLib.SOURCE_REMOVE;
         });
+        win.present();
       });
       app.run([]);
     "
 
     # Also test real Adw/GTK4 Preferences UI window construction & Reset button on live Wayland display
-    WAYLAND_DISPLAY="$WL_NAME" GDK_BACKEND=wayland gjs -m "$ROOT_DIR/tests/integration/prefs-ui.mjs"
+    WAYLAND_DISPLAY="$WL_NAME" GDK_BACKEND=wayland GTK_A11Y=none gjs -m "$ROOT_DIR/tests/integration/prefs-ui.mjs"
 
     # Allow pending timeline frames to settle, then test Disable -> Enable lifecycle
     sleep 0.4

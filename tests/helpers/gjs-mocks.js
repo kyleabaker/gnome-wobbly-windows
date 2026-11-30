@@ -215,7 +215,8 @@ export const Main = {
 };
 
 export class MockGioSettings {
-  constructor(initial = {}) {
+  constructor(initial = {}, { readOnlyKeys = [] } = {}) {
+    this._readOnlyKeys = new Set(readOnlyKeys);
     this._store = new Map([
       ['friction', 3.5],
       ['spring-k', 3.8],
@@ -230,12 +231,18 @@ export class MockGioSettings {
     ]);
   }
 
+  is_writable(key) {
+    return !this._readOnlyKeys.has(key);
+  }
+
   get_double(key) {
     return this._store.get(key);
   }
 
   set_double(key, val) {
-    this._store.set(key, val);
+    if (this.is_writable(key)) {
+      this._store.set(key, val);
+    }
   }
 
   get_boolean(key) {
@@ -243,7 +250,9 @@ export class MockGioSettings {
   }
 
   set_boolean(key, val) {
-    this._store.set(key, val);
+    if (this.is_writable(key)) {
+      this._store.set(key, val);
+    }
   }
 }
 

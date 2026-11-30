@@ -196,4 +196,41 @@ describe('WobblyModel Physics & Edge-Case Resilience', () => {
       }
     }
   });
+
+  it('handles null config, zero-sized maximize/unmaximize, move before grab, and recovers from numerical divergence', () => {
+    const nullModel = new WobblyModel(null);
+    assert.equal(nullModel.width, 0);
+    assert.equal(nullModel.height, 0);
+    nullModel.move(10, 10);
+    assert.equal(nullModel.movement, false);
+    nullModel.maximize();
+    assert.equal(nullModel.movement, false);
+    nullModel.unmaximize();
+    assert.equal(nullModel.movement, false);
+
+    // Extreme unstable config that would otherwise overflow Euler integration to Infinity/NaN
+    const unstable = new WobblyModel({
+      mass: 99,
+      springK: 100,
+      friction: 0.001,
+      sizeX: 800,
+      sizeY: 600,
+    });
+    unstable.grab(0, 0);
+    unstable.move(200, 200);
+    for (let i = 0; i < 10; i++) {
+      unstable.step(100);
+    }
+
+    for (const obj of unstable.objects) {
+      assert.ok(
+        Number.isFinite(obj.x) && Number.isFinite(obj.y),
+        `Diverged object coordinates (${obj.x}, ${obj.y})`
+      );
+      assert.ok(
+        Number.isFinite(obj.velocityX) && Number.isFinite(obj.velocityY),
+        `Diverged object velocity (${obj.velocityX}, ${obj.velocityY})`
+      );
+    }
+  });
 });

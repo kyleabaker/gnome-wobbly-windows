@@ -70,11 +70,14 @@ page.set_title('GNOME Wobbly Windows');
 const group = Adw.PreferencesGroup.new();
 
 const addRealSlider = (label, accessor, range) => {
+  const step = 10 ** -range.digits;
   const scale = new Gtk.Scale({
     digits: range.digits,
     adjustment: new Gtk.Adjustment({
       lower: range.min,
       upper: range.max,
+      step_increment: step,
+      page_increment: Math.min(step * 10, range.max - range.min),
     }),
     value_pos: Gtk.PositionType.RIGHT,
     hexpand: true,
@@ -132,6 +135,31 @@ const loggingSwitch = addRealSwitch(
 
 page.add(group);
 prefWin.add(page);
+
+function findWidgetByType(parent, type) {
+  if (!parent || typeof parent[Symbol.iterator] !== 'function') {
+    return null;
+  }
+  for (const child of [...parent]) {
+    if (child instanceof type) return child;
+    const match = findWidgetByType(child, type);
+    if (match) return match;
+  }
+  return null;
+}
+
+const headerBar = findWidgetByType(prefWin.get_content(), Adw.HeaderBar);
+if (!headerBar) {
+  throw new Error(
+    'Adw.HeaderBar must be discoverable inside Adw.PreferencesWindow'
+  );
+}
+const resetBtn = new Gtk.Button({
+  valign: Gtk.Align.CENTER,
+  tooltip_text: 'Reset to Defaults',
+});
+resetBtn.set_icon_name('edit-clear');
+headerBar.pack_start(resetBtn);
 
 // Simulate fractional GTK4 Scale adjustment and verify rounded setting persistence
 xTilesScale.set_value(13.48);

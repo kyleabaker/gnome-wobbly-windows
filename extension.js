@@ -37,6 +37,17 @@ import { getMaximizedFlags } from './src/helpers/getMaximized.js';
 
 const EFFECT_NAME = 'gnome-wobbly-windows';
 
+const ALLOWED_RESIZE_OPS = new Set([
+  Meta.GrabOp.RESIZING_W,
+  Meta.GrabOp.RESIZING_E,
+  Meta.GrabOp.RESIZING_S,
+  Meta.GrabOp.RESIZING_N,
+  Meta.GrabOp.RESIZING_NW,
+  Meta.GrabOp.RESIZING_NE,
+  Meta.GrabOp.RESIZING_SE,
+  Meta.GrabOp.RESIZING_SW,
+]);
+
 /**
  * Gnome Wobbly Windows extension
  *
@@ -48,25 +59,15 @@ export default class GnomeWobblyWindowsExtension extends Extension {
    * Enables the extension
    */
   enable() {
+    this.disable();
+
     const settings = this.getSettings();
     reconcileSettings(settings);
     this.settingsData = createSettingsData(settings);
 
-    this.allowedResizeOp = [
-      Meta.GrabOp.RESIZING_W,
-      Meta.GrabOp.RESIZING_E,
-      Meta.GrabOp.RESIZING_S,
-      Meta.GrabOp.RESIZING_N,
-      Meta.GrabOp.RESIZING_NW,
-      Meta.GrabOp.RESIZING_NE,
-      Meta.GrabOp.RESIZING_SE,
-      Meta.GrabOp.RESIZING_SW,
-    ];
-
+    this._pendingSourceRects = new WeakMap();
     this.grabOpBeginId = null;
     this.grabOpEndId = null;
-    this.resizedActor = null;
-    this.resizedActorSourceRect = null;
     this.startResizeOpId = null;
     this.endResizeOpId = null;
     this.destroyId = null;
@@ -78,7 +79,7 @@ export default class GnomeWobblyWindowsExtension extends Extension {
           op !== Meta.GrabOp.MOVING &&
           op !== Meta.GrabOp.MOVING_UNCONSTRAINED &&
           (!this.settingsData.RESIZE_EFFECT.get() ||
-            !this.allowedResizeOp.includes(op))
+            !ALLOWED_RESIZE_OPS.has(op))
         ) {
           return;
         }
@@ -93,7 +94,6 @@ export default class GnomeWobblyWindowsExtension extends Extension {
         }
 
         this.destroyActorEffect(actor);
-        actor.remove_effect_by_name(EFFECT_NAME);
 
         if (
           Meta.GrabOp.MOVING === op ||
@@ -140,8 +140,7 @@ export default class GnomeWobblyWindowsExtension extends Extension {
           return;
         }
 
-        this.resizedActor = actor;
-        this.resizedActorSourceRect = actor.meta_window.get_frame_rect();
+        this._pendingSourceRects.set(actor, actor.meta_window.get_frame_rect());
 
         if (
           op !== Meta.SizeChange.UNMAXIMIZE ||
@@ -167,26 +166,21 @@ export default class GnomeWobblyWindowsExtension extends Extension {
     this.endResizeOpId = global.window_manager.connect(
       'size-changed',
       (wm, actor) => {
-        // check if the window is resized
+        const sourceRect = actor ? this._pendingSourceRects?.get(actor) : null;
+        if (actor) {
+          this._pendingSourceRects?.delete(actor);
+        }
+
         if (
           !actor ||
           actor.is_destroyed() ||
-          !this.resizedActor ||
-          actor !== this.resizedActor ||
-          !this.resizedActorSourceRect ||
+          !sourceRect ||
           !actor.meta_window
         ) {
-          this.resizedActor = null;
-          this.resizedActorSourceRect = null;
           return;
         }
 
-        const sourceRect = this.resizedActorSourceRect;
         const targetRect = actor.meta_window.get_frame_rect();
-
-        this.resizedActor = null;
-        this.resizedActorSourceRect = null;
-
         const maximizedFlags = getMaximizedFlags(actor.meta_window);
 
         // check if the window is maximized
@@ -198,8 +192,9 @@ export default class GnomeWobblyWindowsExtension extends Extension {
           }
 
           const monitor =
-            Main.layoutManager.monitors?.[actor.meta_window.get_monitor()];
+            Main.layoutManager?.monitors?.[actor.meta_window.get_monitor()];
 
+          const monitorRight = monitor ? monitor.x + monitor.width : 0;
           // check if the window is maximized vertically
           if (
             maximizedFlags === Meta.MaximizeFlags.BOTH ||
@@ -208,16 +203,9 @@ export default class GnomeWobblyWindowsExtension extends Extension {
               (sourceRect.y !== targetRect.y ||
                 sourceRect.y + sourceRect.height !==
                   targetRect.y + targetRect.height ||
-                (sourceRect.x === monitor.x && targetRect.x !== monitor.x) ||
-                (sourceRect.x !== monitor.x && targetRect.x === monitor.x) ||
-                (sourceRect.x + sourceRect.width ===
-                  monitor.x + monitor.width &&
-                  targetRect.x + targetRect.width !==
-                    monitor.x + monitor.width) ||
-                (sourceRect.x + sourceRect.width !==
-                  monitor.x + monitor.width &&
-                  targetRect.x + targetRect.width ===
-                    monitor.x + monitor.width)))
+                (sourceRect.x === monitor.x) !== (targetRect.x === monitor.x) ||
+                (sourceRect.x + sourceRect.width === monitorRight) !==
+                  (targetRect.x + targetRect.width === monitorRight)))
           ) {
             actor.add_effect_with_name(
               EFFECT_NAME,
@@ -242,6 +230,9 @@ export default class GnomeWobblyWindowsExtension extends Extension {
     );
 
     this.destroyId = global.window_manager.connect('destroy', (wm, actor) => {
+      if (actor) {
+        this._pendingSourceRects?.delete(actor);
+      }
       this.destroyActorEffect(actor);
     });
   }
@@ -250,18 +241,9 @@ export default class GnomeWobblyWindowsExtension extends Extension {
    * Disable the effect.
    */
   disable() {
-    if (this.settingsData) {
-      this.settingsData = null;
-    }
-    if (this.resizedActor) {
-      this.resizedActor = null;
-    }
-    if (this.resizedActorSourceRect) {
-      this.resizedActorSourceRect = null;
-    }
-    if (this.allowedResizeOp) {
-      this.allowedResizeOp = null;
-    }
+    this.settingsData = null;
+    this._pendingSourceRects = null;
+
     if (this.grabOpBeginId) {
       global.display.disconnect(this.grabOpBeginId);
       this.grabOpBeginId = null;
@@ -283,7 +265,7 @@ export default class GnomeWobblyWindowsExtension extends Extension {
       this.destroyId = null;
     }
 
-    global.get_window_actors().forEach((actor) => {
+    global.get_window_actors?.().forEach((actor) => {
       this.destroyActorEffect(actor);
     });
   }
@@ -301,6 +283,9 @@ export default class GnomeWobblyWindowsExtension extends Extension {
     const effect = actor.get_effect(EFFECT_NAME);
     if (effect) {
       effect.destroy();
+      if (actor.get_effect(EFFECT_NAME)) {
+        actor.remove_effect_by_name(EFFECT_NAME);
+      }
     }
   }
 }

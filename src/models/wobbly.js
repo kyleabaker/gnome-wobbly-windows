@@ -60,16 +60,20 @@ export class WobblyModel {
     this.immobileObject = null;
 
     this.width =
-      Number.isFinite(config?.sizeX) && config.sizeX >= 0 ? config.sizeX : 0;
+      Number.isFinite(config?.sizeX) && config.sizeX >= 0
+        ? Math.min(config.sizeX, 1e6)
+        : 0;
     this.height =
-      Number.isFinite(config?.sizeY) && config.sizeY >= 0 ? config.sizeY : 0;
+      Number.isFinite(config?.sizeY) && config.sizeY >= 0
+        ? Math.min(config.sizeY, 1e6)
+        : 0;
     this.friction =
       Number.isFinite(config?.friction) && config.friction > 0
-        ? config.friction
+        ? Math.min(config.friction, 1000)
         : DEFAULT_SETTINGS.FRICTION;
     const rawSpringK =
       Number.isFinite(config?.springK) && config.springK > 0
-        ? config.springK
+        ? Math.min(config.springK, 1000)
         : DEFAULT_SETTINGS.SPRING_K;
     this.springK = rawSpringK * 0.5;
 
@@ -296,6 +300,7 @@ export class WobblyModel {
         spring.b.forceY -= fy;
       }
 
+      let diverged = false;
       for (const object of this.objects) {
         if (!object.immobile) {
           object.forceX -= this.friction * object.velocityX;
@@ -308,6 +313,15 @@ export class WobblyModel {
           object.y += object.velocityY;
 
           if (
+            !Number.isFinite(object.x) ||
+            !Number.isFinite(object.y) ||
+            !Number.isFinite(object.velocityX) ||
+            !Number.isFinite(object.velocityY) ||
+            Math.abs(object.x) > 1e9 ||
+            Math.abs(object.y) > 1e9
+          ) {
+            diverged = true;
+          } else if (
             Math.abs(object.velocityX) > 0.05 ||
             Math.abs(object.velocityY) > 0.05 ||
             Math.abs(object.forceX) > 0.5 ||
@@ -319,6 +333,18 @@ export class WobblyModel {
 
         object.forceX = 0;
         object.forceY = 0;
+      }
+
+      if (diverged) {
+        for (const object of this.objects) {
+          object.velocityX = 0;
+          object.velocityY = 0;
+          object.forceX = 0;
+          object.forceY = 0;
+        }
+        this._initializeObjectPositions();
+        this.movement = false;
+        return;
       }
     }
 

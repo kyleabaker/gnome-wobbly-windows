@@ -31,7 +31,12 @@ import GObject from 'gi://GObject';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import { DEFAULT_SETTINGS, sanitizeNumericSetting } from '../settings/data.js';
+import {
+  detachEffectActor,
+  logEffect,
+  readEffectSettings,
+  stopEffectTimeline,
+} from './common.js';
 
 const pow2 = (x) => x * x;
 
@@ -81,27 +86,14 @@ export class ResizeEffect extends Clutter.DeformEffect {
     this.yDeltaStop = 0;
     this.timerId = null;
 
-    const friction = sanitizeNumericSetting(
-      'FRICTION',
-      this.settingsData?.FRICTION?.get?.()
-    );
-    const springK = sanitizeNumericSetting(
-      'SPRING_K',
-      this.settingsData?.SPRING_K?.get?.()
-    );
+    const settings = readEffectSettings(this.settingsData);
 
-    this.END_EFFECT_MULTIPLIER = friction * 10 + 10;
-    this.X_MULTIPLIER = this.Y_MULTIPLIER = (springK * 2) / 10;
+    this.END_EFFECT_MULTIPLIER = settings.friction * 10 + 10;
+    this.X_MULTIPLIER = this.Y_MULTIPLIER = (settings.springK * 2) / 10;
     this.CORNER_RESIZING_DIVIDER = 6;
 
-    this.X_TILES = sanitizeNumericSetting(
-      'X_TILES',
-      this.settingsData?.X_TILES?.get?.()
-    );
-    this.Y_TILES = sanitizeNumericSetting(
-      'Y_TILES',
-      this.settingsData?.Y_TILES?.get?.()
-    );
+    this.X_TILES = settings.xTiles;
+    this.Y_TILES = settings.yTiles;
 
     this._lastW = 0;
     this._lastH = 0;
@@ -112,10 +104,7 @@ export class ResizeEffect extends Clutter.DeformEffect {
     this._dxCornerFactor = 0;
     this._dyCornerFactor = 0;
 
-    this.ENABLE_LOGGING = Boolean(
-      this.settingsData?.ENABLE_LOGGING?.get?.() ??
-      DEFAULT_SETTINGS.ENABLE_LOGGING
-    );
+    this.ENABLE_LOGGING = settings.enableLogging;
 
     this.set_n_tiles(this.X_TILES, this.Y_TILES);
 
@@ -128,27 +117,14 @@ export class ResizeEffect extends Clutter.DeformEffect {
    * @param {string} message
    */
   _log(message) {
-    if (this.ENABLE_LOGGING) {
-      console.log(`[gnome-wobbly-windows] ${message}`);
-    }
+    logEffect(this.ENABLE_LOGGING, message);
   }
 
   /**
    * Stop and disconnect any active end-effect timeline.
    */
   _stopTimer() {
-    if (this.timerId) {
-      this.timerId.stop();
-      if (this.completedEvent) {
-        this.timerId.disconnect(this.completedEvent);
-        this.completedEvent = null;
-      }
-      if (this.newFrameEvent) {
-        this.timerId.disconnect(this.newFrameEvent);
-        this.newFrameEvent = null;
-      }
-      this.timerId = null;
-    }
+    stopEffectTimeline(this);
   }
 
   /**
@@ -166,15 +142,26 @@ export class ResizeEffect extends Clutter.DeformEffect {
       return;
     }
 
+    if (actor.is_destroyed()) {
+      return;
+    }
+
     if (!this.initialized) {
       this.initialized = true;
       this._actor = actor;
 
-      [this.xNew, this.yNew] = global.get_pointer();
-      const [xWin, yWin] = actor.get_position();
+      const [rawMouseX = 0, rawMouseY = 0] = global.get_pointer() ?? [];
+      const [rawXWin = 0, rawYWin = 0] = actor.get_position() ?? [];
 
-      [this.xOld, this.yOld] = [this.xNew, this.yNew];
-      [this.xPickedUp, this.yPickedUp] = [this.xNew - xWin, this.yNew - yWin];
+      this.xNew = Number.isFinite(rawMouseX) ? rawMouseX : 0;
+      this.yNew = Number.isFinite(rawMouseY) ? rawMouseY : 0;
+      const xWin = Number.isFinite(rawXWin) ? rawXWin : 0;
+      const yWin = Number.isFinite(rawYWin) ? rawYWin : 0;
+
+      this.xOld = this.xNew;
+      this.yOld = this.yNew;
+      this.xPickedUp = this.xNew - xWin;
+      this.yPickedUp = this.yNew - yWin;
 
       this.moveEvent = actor.connect('notify::allocation', () =>
         this.on_move_event(actor)
@@ -213,20 +200,7 @@ export class ResizeEffect extends Clutter.DeformEffect {
     }
 
     this._stopTimer();
-
-    const currentActor = this.get_actor();
-    const actor = currentActor || this._actor;
-    this._actor = null;
-
-    if (actor && !actor.is_destroyed()) {
-      if (this.moveEvent) {
-        actor.disconnect(this.moveEvent);
-        this.moveEvent = null;
-      }
-      if (currentActor === actor) {
-        actor.remove_effect(this);
-      }
-    }
+    detachEffectActor(this);
 
     this._log(`ResizeEffect destroyed (op=${this.operationType})`);
   }
@@ -286,7 +260,10 @@ export class ResizeEffect extends Clutter.DeformEffect {
       return;
     }
 
-    const progress = timer.get_progress();
+    const rawProgress = timer?.get_progress?.();
+    const progress = Number.isFinite(rawProgress)
+      ? Math.min(Math.max(rawProgress, 0), 1)
+      : 1;
 
     // Cubic decay envelope: f(t) = (1 - t)^3, decaying from 1 at t=0 to 0 at t=1
     const decay = (1 - progress) ** 3;
@@ -306,12 +283,16 @@ export class ResizeEffect extends Clutter.DeformEffect {
   on_move_event(actor) {
     if (this._destroyed || !actor || actor.is_destroyed()) return;
 
-    const [xPointer, yPointer] = global.get_pointer();
+    const [xPointer, yPointer] = global.get_pointer() ?? [];
+    if (!Number.isFinite(xPointer) || !Number.isFinite(yPointer)) {
+      return;
+    }
 
     this.xDelta += (this.xOld - xPointer) * this.X_MULTIPLIER;
     this.yDelta += (this.yOld - yPointer) * this.Y_MULTIPLIER;
 
-    [this.xOld, this.yOld] = [xPointer, yPointer];
+    this.xOld = xPointer;
+    this.yOld = yPointer;
   }
 
   /**
@@ -322,7 +303,15 @@ export class ResizeEffect extends Clutter.DeformEffect {
    * @param {Clutter.Vertex} v
    */
   vfunc_deform_vertex(w, h, v) {
-    if (!v) return;
+    if (
+      !v ||
+      !Number.isFinite(w) ||
+      !Number.isFinite(h) ||
+      !Number.isFinite(this.xDelta) ||
+      !Number.isFinite(this.yDelta)
+    ) {
+      return;
+    }
 
     if (
       this._lastW !== w ||
