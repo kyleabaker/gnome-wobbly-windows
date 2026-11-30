@@ -91,10 +91,12 @@ export function sanitizeNumericSetting(prop, value) {
   }
   const clamped = Math.min(Math.max(value, range.min), range.max);
   if (range.digits === 0) {
-    return Math.round(clamped);
+    const rounded = Math.round(clamped);
+    return rounded === 0 ? 0 : rounded;
   }
   const factor = 10 ** range.digits;
-  return Math.round(clamped * factor) / factor;
+  const rounded = Math.round(clamped * factor) / factor;
+  return rounded === 0 ? 0 : rounded;
 }
 
 /**
@@ -109,6 +111,12 @@ export function reconcileSettings(settings) {
 
   const repaired = [];
   for (const [prop, key] of NUMERIC_SETTING_KEYS) {
+    if (
+      typeof settings.is_writable === 'function' &&
+      !settings.is_writable(key)
+    ) {
+      continue;
+    }
     const raw = settings.get_double(key);
     const sanitized = sanitizeNumericSetting(prop, raw);
     if (!Number.isFinite(raw) || raw !== sanitized) {

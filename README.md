@@ -35,7 +35,7 @@ curl -s https://api.github.com/repos/kyleabaker/gnome-wobbly-windows/releases/la
 && rm extension.zip
 ```
 
-> **Note:** After running this, you must **restart GNOME Shell** (Alt+F2, type `r`, Enter) or log out/in for the extension to appear in your list. Then, enable it via the "Extensions" app.
+> **Note:** After running this, you must **restart GNOME Shell** (`Alt`+`F2`, type `r`, `Enter` on Xorg) or log out/in (on Wayland) for the extension to appear in your list. Then, enable it via the "Extensions" app.
 
 ### Contributions
 
@@ -56,8 +56,9 @@ To build and install this extension from source, ensure you have the standard bu
 
 Run these commands from the project root directory:
 
-- **Run linter and tests:** Verifies code formatting, ESLint rules, and unit/fuzz test suites.
+- **Check formatting, run linter and tests:** Verifies Prettier formatting, ESLint rules, and unit/fuzz test suites.
   ```bash
+  npm run format:check
   npm run lint
   npm test
   ```
@@ -65,7 +66,7 @@ Run these commands from the project root directory:
   ```bash
   npm run test:integration
   ```
-- **Build the package:** Creates a distributable `.zip` file in the `dist/` folder.
+- **Build the package:** Runs formatting checks, ESLint, unit tests, strict schema compilation, and creates a distributable `.zip` file in the `dist/` folder.
   ```bash
   make -f tools/Makefile
   ```

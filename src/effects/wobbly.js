@@ -31,7 +31,12 @@ import GObject from 'gi://GObject';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { WobblyModel } from '../models/wobbly.js';
-import { DEFAULT_SETTINGS, sanitizeNumericSetting } from '../settings/data.js';
+import {
+  detachEffectActor,
+  logEffect,
+  readEffectSettings,
+  stopEffectTimeline,
+} from './common.js';
 
 /**
  * Wobbly effect: wobbly windows effect for GNOME Shell. Based on the
@@ -72,6 +77,10 @@ export class WobblyEffect extends Clutter.DeformEffect {
     this.timerId = null;
     this.width = 0;
     this.height = 0;
+    this.newX = 0;
+    this.newY = 0;
+    this.oldX = 0;
+    this.oldY = 0;
     this.deltaX = 0;
     this.deltaY = 0;
     this.mouseX = 0;
@@ -87,40 +96,14 @@ export class WobblyEffect extends Clutter.DeformEffect {
     this.invHeight = 0;
     this.timeAccumulator = 0;
 
-    this.FRICTION = sanitizeNumericSetting(
-      'FRICTION',
-      this.settingsData?.FRICTION?.get?.()
-    );
-    this.SPRING_K = sanitizeNumericSetting(
-      'SPRING_K',
-      this.settingsData?.SPRING_K?.get?.()
-    );
-    this.SPEEDUP_FACTOR = sanitizeNumericSetting(
-      'SPEEDUP_FACTOR',
-      this.settingsData?.SPEEDUP_FACTOR?.get?.()
-    );
-    this.MASS = sanitizeNumericSetting(
-      'MASS',
-      this.settingsData?.MASS?.get?.()
-    );
-    this.X_TILES =
-      'maximized' === this.operationType
-        ? 10
-        : sanitizeNumericSetting(
-            'X_TILES',
-            this.settingsData?.X_TILES?.get?.()
-          );
-    this.Y_TILES =
-      'maximized' === this.operationType
-        ? 10
-        : sanitizeNumericSetting(
-            'Y_TILES',
-            this.settingsData?.Y_TILES?.get?.()
-          );
-    this.ENABLE_LOGGING = Boolean(
-      this.settingsData?.ENABLE_LOGGING?.get?.() ??
-      DEFAULT_SETTINGS.ENABLE_LOGGING
-    );
+    const settings = readEffectSettings(this.settingsData);
+    this.FRICTION = settings.friction;
+    this.SPRING_K = settings.springK;
+    this.SPEEDUP_FACTOR = settings.speedupFactor;
+    this.MASS = settings.mass;
+    this.X_TILES = 'maximized' === this.operationType ? 10 : settings.xTiles;
+    this.Y_TILES = 'maximized' === this.operationType ? 10 : settings.yTiles;
+    this.ENABLE_LOGGING = settings.enableLogging;
 
     this.set_n_tiles(this.X_TILES, this.Y_TILES);
 
@@ -134,9 +117,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
    * @param {string} message
    */
   _log(message) {
-    if (this.ENABLE_LOGGING) {
-      console.log(`[gnome-wobbly-windows] ${message}`);
-    }
+    logEffect(this.ENABLE_LOGGING, message);
   }
 
   /**
@@ -154,14 +135,26 @@ export class WobblyEffect extends Clutter.DeformEffect {
       return;
     }
 
+    if (actor.is_destroyed()) {
+      return;
+    }
+
     if (!this.initialized) {
       this.initialized = true;
       this._actor = actor;
 
-      [this.width, this.height] = actor.get_size();
-      [this.newX, this.newY] = actor.get_position();
-      [this.oldX, this.oldY] = [this.newX, this.newY];
-      [this.mouseX, this.mouseY] = global.get_pointer();
+      const [rawW = 0, rawH = 0] = actor.get_size() ?? [];
+      const [rawX = 0, rawY = 0] = actor.get_position() ?? [];
+      const [rawMouseX = 0, rawMouseY = 0] = global.get_pointer() ?? [];
+
+      this.width = Number.isFinite(rawW) && rawW > 0 ? rawW : 0;
+      this.height = Number.isFinite(rawH) && rawH > 0 ? rawH : 0;
+      this.newX = Number.isFinite(rawX) ? rawX : 0;
+      this.newY = Number.isFinite(rawY) ? rawY : 0;
+      this.oldX = this.newX;
+      this.oldY = this.newY;
+      this.mouseX = Number.isFinite(rawMouseX) ? rawMouseX : 0;
+      this.mouseY = Number.isFinite(rawMouseY) ? rawMouseY : 0;
       this.invWidth = this.width > 0 ? 1 / this.width : 0;
       this.invHeight = this.height > 0 ? 1 / this.height : 0;
 
@@ -284,18 +277,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
       this.overviewShowingEvent = null;
     }
 
-    if (this.timerId) {
-      this.timerId.stop();
-      if (this.completedEvent) {
-        this.timerId.disconnect(this.completedEvent);
-        this.completedEvent = null;
-      }
-      if (this.newFrameEvent) {
-        this.timerId.disconnect(this.newFrameEvent);
-        this.newFrameEvent = null;
-      }
-      this.timerId = null;
-    }
+    stopEffectTimeline(this);
 
     this.wobblyModel?.dispose();
     this.wobblyModel = null;
@@ -304,19 +286,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
     this.deformedY = null;
     this.timeAccumulator = 0;
 
-    const currentActor = this.get_actor();
-    const actor = currentActor || this._actor;
-    this._actor = null;
-
-    if (actor && !actor.is_destroyed()) {
-      if (this.moveEvent) {
-        actor.disconnect(this.moveEvent);
-        this.moveEvent = null;
-      }
-      if (currentActor === actor) {
-        actor.remove_effect(this);
-      }
-    }
+    detachEffectActor(this);
 
     this._log(`WobblyEffect destroyed (op=${this.operationType})`);
   }
@@ -350,8 +320,15 @@ export class WobblyEffect extends Clutter.DeformEffect {
       return;
     }
 
-    [this.oldX, this.oldY] = [this.newX, this.newY];
-    [this.newX, this.newY] = actor.get_position();
+    const [nx, ny] = actor.get_position() ?? [];
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+      return;
+    }
+
+    this.oldX = this.newX;
+    this.oldY = this.newY;
+    this.newX = nx;
+    this.newY = ny;
 
     const deltaX = this.newX - this.oldX;
     const deltaY = this.newY - this.oldY;
@@ -381,6 +358,10 @@ export class WobblyEffect extends Clutter.DeformEffect {
 
     if (this.ended && !this.wobblyModel.movement) {
       this.destroy();
+      return;
+    }
+
+    if (!Number.isFinite(msec) || msec < 0) {
       return;
     }
 
@@ -442,7 +423,17 @@ export class WobblyEffect extends Clutter.DeformEffect {
    * @param {Clutter.Vertex} v
    */
   vfunc_deform_vertex(w, h, v) {
-    if (!this.deformedX || !this.deformedY || !v) return;
+    if (
+      !this.deformedX ||
+      !this.deformedY ||
+      !v ||
+      this.invWidth <= 0 ||
+      this.invHeight <= 0 ||
+      !Number.isFinite(w) ||
+      !Number.isFinite(h)
+    ) {
+      return;
+    }
 
     const ix = Math.min(
       Math.max(0, (v.tx * this.X_TILES + 0.5) >> 0),

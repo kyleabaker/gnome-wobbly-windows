@@ -50,6 +50,10 @@ export default class Prefs extends ExtensionPreferences {
    * @param {Gtk.Window} window
    */
   fillPreferencesWindow(window) {
+    if (!window) {
+      return;
+    }
+
     const settings = this.getSettings();
     reconcileSettings(settings);
     const settingsData = createSettingsData(settings);
@@ -63,81 +67,104 @@ export default class Prefs extends ExtensionPreferences {
 
     // Settings group 1: Friction, Spring, Speedup Factor, Mass
     const group1 = Adw.PreferencesGroup.new();
-    this.frictionSlider = this.addSlider(
-      group1,
-      'Friction',
-      settingsData.FRICTION,
-      SETTINGS_RANGES.FRICTION.min,
-      SETTINGS_RANGES.FRICTION.max,
-      SETTINGS_RANGES.FRICTION.digits
-    );
-    this.springKSlider = this.addSlider(
-      group1,
-      'Spring',
-      settingsData.SPRING_K,
-      SETTINGS_RANGES.SPRING_K.min,
-      SETTINGS_RANGES.SPRING_K.max,
-      SETTINGS_RANGES.SPRING_K.digits
-    );
-    this.speedupFactor = this.addSlider(
-      group1,
-      'Speedup Factor',
-      settingsData.SPEEDUP_FACTOR,
-      SETTINGS_RANGES.SPEEDUP_FACTOR.min,
-      SETTINGS_RANGES.SPEEDUP_FACTOR.max,
-      SETTINGS_RANGES.SPEEDUP_FACTOR.digits
-    );
-    this.massSlider = this.addSlider(
-      group1,
-      'Mass',
-      settingsData.MASS,
-      SETTINGS_RANGES.MASS.min,
-      SETTINGS_RANGES.MASS.max,
-      SETTINGS_RANGES.MASS.digits
-    );
-    page.add(group1);
-
     // Settings group 2: X Tiles, Y Tiles, Maximize effect, Resize effect
     const group2 = Adw.PreferencesGroup.new();
-    this.xTilesSlider = this.addSlider(
-      group2,
-      'X Tiles',
-      settingsData.X_TILES,
-      SETTINGS_RANGES.X_TILES.min,
-      SETTINGS_RANGES.X_TILES.max,
-      SETTINGS_RANGES.X_TILES.digits
-    );
-    this.yTilesSlider = this.addSlider(
-      group2,
-      'Y Tiles',
-      settingsData.Y_TILES,
-      SETTINGS_RANGES.Y_TILES.min,
-      SETTINGS_RANGES.Y_TILES.max,
-      SETTINGS_RANGES.Y_TILES.digits
-    );
-    this.maximizeEffectSwitch = this.addBooleanSwitch(
-      group2,
-      'Maximize effect',
-      settingsData.MAXIMIZE_EFFECT
-    );
-    this.resizeEffectSwitch = this.addBooleanSwitch(
-      group2,
-      'Resize effect',
-      settingsData.RESIZE_EFFECT
-    );
-    page.add(group2);
-
     // Settings group 3: Enable Logging
     const group3 = Adw.PreferencesGroup.new();
-    this.enableLoggingSwitch = this.addBooleanSwitch(
-      group3,
-      'Enable Logging',
-      settingsData.ENABLE_LOGGING
-    );
+
+    const controls = [
+      {
+        type: 'slider',
+        group: group1,
+        label: 'Friction',
+        prop: 'FRICTION',
+        field: 'frictionSlider',
+      },
+      {
+        type: 'slider',
+        group: group1,
+        label: 'Spring',
+        prop: 'SPRING_K',
+        field: 'springKSlider',
+      },
+      {
+        type: 'slider',
+        group: group1,
+        label: 'Speedup Factor',
+        prop: 'SPEEDUP_FACTOR',
+        field: 'speedupFactor',
+      },
+      {
+        type: 'slider',
+        group: group1,
+        label: 'Mass',
+        prop: 'MASS',
+        field: 'massSlider',
+      },
+      {
+        type: 'slider',
+        group: group2,
+        label: 'X Tiles',
+        prop: 'X_TILES',
+        field: 'xTilesSlider',
+      },
+      {
+        type: 'slider',
+        group: group2,
+        label: 'Y Tiles',
+        prop: 'Y_TILES',
+        field: 'yTilesSlider',
+      },
+      {
+        type: 'switch',
+        group: group2,
+        label: 'Maximize effect',
+        prop: 'MAXIMIZE_EFFECT',
+        field: 'maximizeEffectSwitch',
+      },
+      {
+        type: 'switch',
+        group: group2,
+        label: 'Resize effect',
+        prop: 'RESIZE_EFFECT',
+        field: 'resizeEffectSwitch',
+      },
+      {
+        type: 'switch',
+        group: group3,
+        label: 'Enable Logging',
+        prop: 'ENABLE_LOGGING',
+        field: 'enableLoggingSwitch',
+      },
+    ];
+
+    for (const ctrl of controls) {
+      const accessor = settingsData[ctrl.prop];
+      if (ctrl.type === 'slider') {
+        const range = SETTINGS_RANGES[ctrl.prop];
+        this[ctrl.field] = this.addSlider(
+          ctrl.group,
+          ctrl.label,
+          accessor,
+          range.min,
+          range.max,
+          range.digits
+        );
+      } else {
+        this[ctrl.field] = this.addBooleanSwitch(
+          ctrl.group,
+          ctrl.label,
+          accessor
+        );
+      }
+    }
+
+    page.add(group1);
+    page.add(group2);
     page.add(group3);
 
     // Reset button
-    this.addResetButton(window, settingsData);
+    this.addResetButton(window, settingsData, controls);
 
     window.add(page);
   }
@@ -147,31 +174,43 @@ export default class Prefs extends ExtensionPreferences {
    *
    * @param {Gtk.Window} window
    * @param {Object} settingsData
+   * @param {Array<Object>} [controls]
    */
-  addResetButton(window, settingsData) {
-    const button = new Gtk.Button({ vexpand: true, valign: Gtk.Align.END });
+  addResetButton(window, settingsData, controls = null) {
+    const button = new Gtk.Button({
+      valign: Gtk.Align.CENTER,
+      tooltip_text: 'Reset to Defaults',
+    });
     button.set_icon_name('edit-clear');
 
-    button.connect('clicked', () => {
-      settingsData.FRICTION.set(DEFAULT_SETTINGS.FRICTION);
-      settingsData.SPRING_K.set(DEFAULT_SETTINGS.SPRING_K);
-      settingsData.SPEEDUP_FACTOR.set(DEFAULT_SETTINGS.SPEEDUP_FACTOR);
-      settingsData.MASS.set(DEFAULT_SETTINGS.MASS);
-      settingsData.X_TILES.set(DEFAULT_SETTINGS.X_TILES);
-      settingsData.Y_TILES.set(DEFAULT_SETTINGS.Y_TILES);
-      settingsData.MAXIMIZE_EFFECT.set(DEFAULT_SETTINGS.MAXIMIZE_EFFECT);
-      settingsData.RESIZE_EFFECT.set(DEFAULT_SETTINGS.RESIZE_EFFECT);
-      settingsData.ENABLE_LOGGING.set(DEFAULT_SETTINGS.ENABLE_LOGGING);
+    const resetTargets = controls ?? [
+      { type: 'slider', prop: 'FRICTION', field: 'frictionSlider' },
+      { type: 'slider', prop: 'SPRING_K', field: 'springKSlider' },
+      { type: 'slider', prop: 'SPEEDUP_FACTOR', field: 'speedupFactor' },
+      { type: 'slider', prop: 'MASS', field: 'massSlider' },
+      { type: 'slider', prop: 'X_TILES', field: 'xTilesSlider' },
+      { type: 'slider', prop: 'Y_TILES', field: 'yTilesSlider' },
+      {
+        type: 'switch',
+        prop: 'MAXIMIZE_EFFECT',
+        field: 'maximizeEffectSwitch',
+      },
+      { type: 'switch', prop: 'RESIZE_EFFECT', field: 'resizeEffectSwitch' },
+      { type: 'switch', prop: 'ENABLE_LOGGING', field: 'enableLoggingSwitch' },
+    ];
 
-      this.frictionSlider.set_value(settingsData.FRICTION.get());
-      this.springKSlider.set_value(settingsData.SPRING_K.get());
-      this.speedupFactor.set_value(settingsData.SPEEDUP_FACTOR.get());
-      this.massSlider.set_value(settingsData.MASS.get());
-      this.xTilesSlider.set_value(settingsData.X_TILES.get());
-      this.yTilesSlider.set_value(settingsData.Y_TILES.get());
-      this.maximizeEffectSwitch.set_active(settingsData.MAXIMIZE_EFFECT.get());
-      this.resizeEffectSwitch.set_active(settingsData.RESIZE_EFFECT.get());
-      this.enableLoggingSwitch.set_active(settingsData.ENABLE_LOGGING.get());
+    button.connect('clicked', () => {
+      for (const ctrl of resetTargets) {
+        const accessor = settingsData[ctrl.prop];
+        accessor.set(DEFAULT_SETTINGS[ctrl.prop]);
+        const widget = this[ctrl.field];
+        if (!widget) continue;
+        if (ctrl.type === 'slider') {
+          widget.set_value(accessor.get());
+        } else {
+          widget.set_active(accessor.get());
+        }
+      }
     });
 
     const header = this.findWidgetByType(window.get_content(), Adw.HeaderBar);
@@ -191,9 +230,15 @@ export default class Prefs extends ExtensionPreferences {
    * @param {number} decimalDigits
    */
   addSlider(group, labelText, settingsData, lower, upper, decimalDigits) {
+    const step = 10 ** -decimalDigits;
     const scale = new Gtk.Scale({
       digits: decimalDigits,
-      adjustment: new Gtk.Adjustment({ lower: lower, upper: upper }),
+      adjustment: new Gtk.Adjustment({
+        lower: lower,
+        upper: upper,
+        step_increment: step,
+        page_increment: Math.min(step * 10, upper - lower),
+      }),
       value_pos: Gtk.PositionType.RIGHT,
       hexpand: true,
       halign: Gtk.Align.END,
@@ -230,11 +275,12 @@ export default class Prefs extends ExtensionPreferences {
     gtkSwitch.set_active(settingsData.get());
     gtkSwitch.set_valign(Gtk.Align.CENTER);
 
-    gtkSwitch.connect('state-set', (sw) => {
-      const newval = sw.get_active();
+    gtkSwitch.connect('state-set', (sw, state) => {
+      const newval = typeof state === 'boolean' ? state : sw.get_active();
       if (newval !== settingsData.get()) {
         settingsData.set(newval);
       }
+      return false;
     });
 
     const row = Adw.ActionRow.new();

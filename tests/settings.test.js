@@ -125,4 +125,16 @@ describe('Settings Data & Sanitization', () => {
     // Second pass should report zero repairs needed
     assert.deepEqual(reconcileSettings(gioSettings), []);
   });
+
+  it('skips non-writable locked GSettings keys during reconcileSettings', () => {
+    const gioSettings = new MockGioSettings(
+      { friction: 0.1, 'x-tiles': 6.37 },
+      { readOnlyKeys: ['friction'] }
+    );
+
+    const repaired = reconcileSettings(gioSettings);
+    assert.deepEqual(repaired, ['x-tiles']);
+    assert.equal(gioSettings.get_double('friction'), 0.1);
+    assert.equal(gioSettings.get_double('x-tiles'), 6);
+  });
 });

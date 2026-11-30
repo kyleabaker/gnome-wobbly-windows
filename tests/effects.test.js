@@ -148,6 +148,34 @@ describe('WobblyEffect & ResizeEffect', () => {
       actor.remove_effect_by_name('wobbly');
       assert.equal(effect2._destroyed, true);
     });
+
+    it('handles zero-sized actors, non-finite msec frames, and destroyed actors safely', () => {
+      const settingsData = createSettingsData(new MockGioSettings());
+      const zeroEffect = new WobblyEffect({ settingsData, op: 'move' });
+      const zeroActor = new MockActor({ width: 0, height: 0, x: 10, y: 10 });
+      zeroActor.add_effect_with_name('wobbly', zeroEffect);
+
+      assert.equal(zeroEffect.vfunc_modify_paint_volume(null), false);
+
+      // Zero-sized actor must not collapse vertices to (0, 0)
+      const vertex = { tx: 0.5, ty: 0.5, x: 123, y: 456 };
+      zeroEffect.vfunc_deform_vertex(100, 100, vertex);
+      assert.equal(vertex.x, 123);
+      assert.equal(vertex.y, 456);
+
+      // Non-finite msec must not poison timeAccumulator or msecOld
+      zeroEffect.timerId.emit('new-frame', 0);
+      zeroEffect.timerId.emit('new-frame', NaN);
+      zeroEffect.timerId.emit('new-frame', -5);
+      assert.equal(zeroEffect.msecOld, 0);
+      assert.ok(Number.isFinite(zeroEffect.timeAccumulator));
+
+      // Destroyed actor on frame destroys effect cleanly
+      zeroActor.destroy();
+      zeroEffect.timerId.emit('new-frame', 16);
+      assert.equal(zeroEffect._destroyed, true);
+      assert.equal(zeroEffect.moveEvent, null);
+    });
   });
 
   describe('ResizeEffect', () => {
@@ -240,6 +268,38 @@ describe('WobblyEffect & ResizeEffect', () => {
 
       effect.timerId.emit('completed');
       assert.equal(effect._destroyed, true);
+    });
+
+    it('guards ResizeEffect against non-finite pointer/dimensions/progress and cleans up on overview', () => {
+      const settingsData = createSettingsData(new MockGioSettings());
+      const effect = new ResizeEffect({
+        settingsData,
+        op: Meta.GrabOp.RESIZING_SE,
+      });
+      const actor = new MockActor({ width: 500, height: 400, x: 50, y: 50 });
+      actor.add_effect_with_name('resize', effect);
+
+      assert.equal(effect.vfunc_modify_paint_volume(null), false);
+
+      global.set_pointer(NaN, Infinity);
+      actor.emit('notify::allocation');
+      assert.equal(effect.xDelta, 0);
+      assert.equal(effect.yDelta, 0);
+
+      const v = { tx: 0.5, ty: 0.5, x: 250, y: 200 };
+      effect.vfunc_deform_vertex(NaN, 400, v);
+      assert.equal(v.x, 250);
+      assert.equal(v.y, 200);
+
+      effect.on_end_event(actor);
+      effect.timerId.setProgress(NaN);
+      effect.timerId.emit('new-frame', 50);
+      assert.ok(Number.isFinite(effect.xDelta));
+      assert.ok(Number.isFinite(effect.yDelta));
+
+      Main.overview.emit('showing');
+      assert.equal(effect._destroyed, true);
+      assert.equal(effect.moveEvent, null);
     });
   });
 });

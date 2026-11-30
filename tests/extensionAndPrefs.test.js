@@ -175,6 +175,67 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
 
       ext.disable();
     });
+
+    it('tracks size-change sourceRect per actor without cross-window clobbering and handles null/destroyed inputs', () => {
+      const settings = new MockGioSettings({ 'maximize-effect': true });
+      const ext = new GnomeWobblyWindowsExtension(settings);
+      ext.enable();
+
+      const winA = createWindowWithActor({ maxH: true, maxV: true });
+      const winB = createWindowWithActor({ maxH: true, maxV: true });
+
+      // Interleaved size-change for A then B before either emits size-changed
+      global.window_manager.emit(
+        'size-change',
+        winA.actor,
+        Meta.SizeChange.MAXIMIZE,
+        null,
+        null
+      );
+      global.window_manager.emit(
+        'size-change',
+        winB.actor,
+        Meta.SizeChange.MAXIMIZE,
+        null,
+        null
+      );
+
+      // Both A and B must still receive their 'maximized' effects when size-changed arrives
+      global.window_manager.emit('size-changed', winA.actor);
+      global.window_manager.emit('size-changed', winB.actor);
+      assert.equal(
+        winA.actor.get_effect('gnome-wobbly-windows')?.operationType,
+        'maximized'
+      );
+      assert.equal(
+        winB.actor.get_effect('gnome-wobbly-windows')?.operationType,
+        'maximized'
+      );
+
+      // Destroy signal cleans up effect cleanly
+      global.window_manager.emit('destroy', winA.actor);
+      assert.equal(winA.actor.get_effect('gnome-wobbly-windows'), null);
+
+      // Null window, null actor, and destroyed actor are handled without throwing
+      assert.doesNotThrow(() => {
+        global.display.emit('grab-op-begin', null, Meta.GrabOp.MOVING);
+        global.display.emit('grab-op-end', null, Meta.GrabOp.MOVING);
+        global.display.emit(
+          'grab-op-begin',
+          { get_compositor_private: () => null },
+          Meta.GrabOp.MOVING_UNCONSTRAINED
+        );
+        winB.actor.destroy();
+        global.display.emit(
+          'grab-op-begin',
+          winB.metaWindow,
+          Meta.GrabOp.MOVING_UNCONSTRAINED
+        );
+        global.window_manager.emit('size-changed', null);
+      });
+
+      ext.disable();
+    });
   });
 
   describe('Prefs Window', () => {
@@ -209,12 +270,24 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       prefs.frictionSlider.emit('value-changed');
       assert.equal(gioSettings.get_double('friction'), 4.3);
 
+      // Verify slider adjustments define non-zero step_increment and page_increment for keyboard/a11y
+      assert.equal(prefs.xTilesSlider.adjustment.step_increment, 1);
+      assert.equal(prefs.xTilesSlider.adjustment.page_increment, 10);
+      assert.equal(prefs.frictionSlider.adjustment.step_increment, 0.1);
+      assert.equal(prefs.frictionSlider.adjustment.page_increment, 1);
+
+      // Verify switch state-set handler updates settings and returns false per GTK4 contract
+      prefs.maximizeEffectSwitch.set_active(true);
+      prefs.maximizeEffectSwitch.emit('state-set', true);
+      assert.equal(gioSettings.get_boolean('maximize-effect'), true);
+
       // Simulate clicking the Reset button in the header bar (regression test for HIGH-01)
       const resetButton = prefs.findWidgetByType(
         window.get_content(),
         Gtk.Button
       );
       assert.ok(resetButton);
+      assert.equal(resetButton.tooltip_text, 'Reset to Defaults');
       assert.doesNotThrow(() => {
         resetButton.emit('clicked');
       });
@@ -245,6 +318,14 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       assert.equal(
         gioSettings.get_boolean('enable-logging'),
         DEFAULT_SETTINGS.ENABLE_LOGGING
+      );
+      assert.equal(
+        prefs.maximizeEffectSwitch.get_active(),
+        DEFAULT_SETTINGS.MAXIMIZE_EFFECT
+      );
+      assert.equal(
+        prefs.resizeEffectSwitch.get_active(),
+        DEFAULT_SETTINGS.RESIZE_EFFECT
       );
       assert.equal(prefs.enableLoggingSwitch.get_active(), false);
 
