@@ -31,7 +31,7 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Check Code Formatting
-        run: npx prettier --check '**/*.{js,mjs,ts,xml,html,json,css,scss,yaml,yml,md}'
+        run: npm run format:check
 
       - name: Run Linter
         run: npm run lint
@@ -42,8 +42,8 @@ jobs:
       - name: Run Property Fuzz Tests
         run: npm run test:fuzz
 
-      - name: Build Extension
-        run: make -f tools/Makefile
+      - name: Package Extension
+        run: make -f tools/Makefile package
 
       - name: Upload Build Artifact (Optional)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

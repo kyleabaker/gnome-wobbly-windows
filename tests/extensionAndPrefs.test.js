@@ -8,7 +8,7 @@ import Adw from 'gi://Adw';
 import Gtk from 'gi://Gtk';
 
 import GnomeWobblyWindowsExtension from '../extension.js';
-import Prefs from '../prefs.js';
+import Prefs, { PREFS_CONTROL_SPECS } from '../prefs.js';
 import { DEFAULT_SETTINGS } from '../src/settings/data.js';
 import {
   MockActor,
@@ -365,6 +365,40 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       );
 
       ext.disable();
+      assert.equal(ext._settings, null);
+      assert.equal(global.display.signalCount(), 0);
+      assert.equal(global.window_manager.signalCount(), 0);
+    });
+
+    it('skips redundant disable() on initial enable() and cleans up on re-entrant enable() (MED-03)', () => {
+      const ext = new GnomeWobblyWindowsExtension();
+      let disableCalls = 0;
+      const origDisable = ext.disable.bind(ext);
+      ext.disable = () => {
+        disableCalls++;
+        origDisable();
+      };
+
+      ext.enable();
+      assert.equal(
+        disableCalls,
+        0,
+        'Initial enable() must not invoke disable()'
+      );
+      assert.ok(ext._settings);
+      assert.equal(global.display.signalCount(), 2);
+      assert.equal(global.window_manager.signalCount(), 3);
+
+      // Re-entrant enable() cleans up prior connections before re-subscribing
+      ext.enable();
+      assert.equal(disableCalls, 1);
+      assert.equal(global.display.signalCount(), 2);
+      assert.equal(global.window_manager.signalCount(), 3);
+
+      ext.disable();
+      assert.equal(ext._settings, null);
+      assert.equal(global.display.signalCount(), 0);
+      assert.equal(global.window_manager.signalCount(), 0);
     });
   });
 
@@ -405,22 +439,54 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       assert.equal(prefs.xTilesSlider.adjustment.page_increment, 10);
       assert.equal(prefs.frictionSlider.adjustment.step_increment, 0.1);
       assert.equal(prefs.frictionSlider.adjustment.page_increment, 1);
+      assert.equal(prefs.frictionSlider.widthRequest, 240);
+
+      // Verify PREFS_CONTROL_SPECS is exported and frozen
+      assert.equal(Object.isFrozen(PREFS_CONTROL_SPECS), true);
+      assert.equal(PREFS_CONTROL_SPECS.length, 9);
+
+      // Verify switch rows set activatableWidget for keyboard/row-click a11y (LOW-02)
+      const switchRows = [];
+      const collectRows = (node) => {
+        if (!node || typeof node[Symbol.iterator] !== 'function') return;
+        for (const child of node) {
+          if (child instanceof Adw.ActionRow && child.activatableWidget) {
+            switchRows.push(child);
+          }
+          collectRows(child);
+        }
+      };
+      collectRows(window);
+      assert.equal(switchRows.length, 3);
+
+      // Verify external GSettings updates sync open widgets (LOW-02)
+      gioSettings.set_double('friction', 6.4);
+      assert.equal(prefs.frictionSlider.get_value(), 6.4);
+      gioSettings.set_boolean('resize-effect', false);
+      assert.equal(prefs.resizeEffectSwitch.get_active(), false);
 
       // Verify switch state-set handler updates settings and returns false per GTK4 contract
       prefs.maximizeEffectSwitch.set_active(true);
       prefs.maximizeEffectSwitch.emit('state-set', true);
       assert.equal(gioSettings.get_boolean('maximize-effect'), true);
 
-      // Simulate clicking the Reset button in the header bar (regression test for HIGH-01)
+      // Simulate clicking the Reset button in the header bar (regression test for HIGH-01, LOW-02)
       const resetButton = prefs.findWidgetByType(
         window.get_content(),
         Gtk.Button
       );
       assert.ok(resetButton);
       assert.equal(resetButton.tooltip_text, 'Reset to Defaults');
+      assert.equal(resetButton.iconName, 'edit-clear-symbolic');
+      const delayBeforeReset = gioSettings.delayCount;
       assert.doesNotThrow(() => {
         resetButton.emit('clicked');
       });
+      assert.equal(
+        gioSettings.delayCount,
+        delayBeforeReset + 1,
+        'Reset button must batch default writes with delay()/apply()'
+      );
 
       assert.equal(
         gioSettings.get_double('friction'),
@@ -477,23 +543,15 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       }
       assert.equal(prefs.findWidgetByType(deep, Adw.HeaderBar), null);
 
-      // Verify closing the preferences window releases all 9 widget references (MED-02)
+      // Verify closing the preferences window releases all 9 widget references and disconnects settings listener (MED-02, LOW-02)
+      assert.equal(gioSettings.signalCount('changed'), 1);
       window.emit('close-request');
-      for (const field of [
-        'frictionSlider',
-        'springKSlider',
-        'speedupFactor',
-        'massSlider',
-        'xTilesSlider',
-        'yTilesSlider',
-        'maximizeEffectSwitch',
-        'resizeEffectSwitch',
-        'enableLoggingSwitch',
-      ]) {
+      assert.equal(gioSettings.signalCount('changed'), 0);
+      for (const ctrl of PREFS_CONTROL_SPECS) {
         assert.equal(
-          prefs[field],
+          prefs[ctrl.field],
           null,
-          `Expected prefs.${field} to be cleared on close-request`
+          `Expected prefs.${ctrl.field} to be cleared on close-request`
         );
       }
     });

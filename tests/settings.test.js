@@ -7,6 +7,7 @@ import {
   createSettingsData,
   DEFAULT_SETTINGS,
   reconcileSettings,
+  runBatchedSettingsWrite,
   SETTINGS_RANGES,
   sanitizeNumericSetting,
 } from '../src/settings/data.js';
@@ -124,6 +125,34 @@ describe('Settings Data & Sanitization', () => {
 
     // Second pass should report zero repairs needed
     assert.deepEqual(reconcileSettings(gioSettings), []);
+    assert.equal(
+      gioSettings.delayCount,
+      1,
+      'reconcileSettings should batch all repairs in a single delay()/apply() transaction'
+    );
+    assert.equal(gioSettings.applyCount, 1);
+  });
+
+  it('batches writes with runBatchedSettingsWrite and reverts on error (MED-03)', () => {
+    const gioSettings = new MockGioSettings();
+
+    runBatchedSettingsWrite(gioSettings, (target) => {
+      target.set_double('friction', 5.0);
+      target.set_double('spring-k', 6.0);
+    });
+    assert.equal(gioSettings.delayCount, 1);
+    assert.equal(gioSettings.applyCount, 1);
+    assert.equal(gioSettings.get_double('friction'), 5.0);
+    assert.equal(gioSettings.get_double('spring-k'), 6.0);
+
+    assert.throws(() => {
+      runBatchedSettingsWrite(gioSettings, (target) => {
+        target.set_double('friction', 9.0);
+        throw new Error('simulated write error');
+      });
+    }, /simulated write error/);
+    assert.equal(gioSettings.revertCount, 1);
+    assert.equal(gioSettings.get_double('friction'), 5.0);
   });
 
   it('skips non-writable locked GSettings keys during reconcileSettings', () => {

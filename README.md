@@ -5,7 +5,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/kyleabaker/gnome-wobbly-windows)](https://github.com/kyleabaker/gnome-wobbly-windows/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-GNOME Wobbly Windows effect for GNOME Shell. This extension mimics the original Compiz plugin engine to render the Wobbly Windows feature.
+GNOME Wobbly Windows effect for GNOME Shell (`49`, `50`, and `51`). This extension mimics the original Compiz plugin engine to render the Wobbly Windows feature.
 
 This implementation introduces optimizations and bugfixes to the original implementation by [Mauro Pepe](https://github.com/hermes83/compiz-windows-effect).
 
@@ -40,7 +40,7 @@ If you have `curl` and `jq` installed, you can install the latest release direct
 )
 ```
 
-> **Note:** After running this, you must **restart GNOME Shell** (`Alt`+`F2`, type `r`, `Enter` on Xorg) or log out/in (on Wayland) for the extension to appear in your list. Then, enable it via the "Extensions" app.
+> **Note:** After running this, log out and log back in to reload GNOME Shell so the extension appears in your list. Then, enable it via the **Extensions** app or `gnome-extensions enable gnome-wobbly-windows@kyleabaker.github.com`.
 
 ### Contributions
 
@@ -82,20 +82,47 @@ Run these commands from the project root directory:
 
 #### 3. Activate the Extension
 
-GNOME requires a session refresh to detect new local extensions:
+GNOME Shell 49–51 requires a Wayland session reload to detect newly installed local extensions:
 
-- **Xorg:** Press `Alt` + `F2`, type `r`, and press `Enter`.
-- **Wayland:** Log out and log back in.
+- **Reload Session:** Log out and log back in.
 - **Enable:** Use the **Extensions** app or run:
   ```bash
   gnome-extensions enable gnome-wobbly-windows@kyleabaker.github.com
   ```
 
+#### 4. Nested Wayland Development & Debug Logs
+
+To test local changes without restarting your active desktop session:
+
+- **Link the repository for development:**
+  ```bash
+  ./tools/setup-dev-symlink
+  ```
+- **Run a nested Wayland GNOME Shell session (GNOME 49–51):**
+  ```bash
+  dbus-run-session -- gnome-shell --devkit --wayland
+  ```
+  Or run the automated headless compositor suite (`gnome-shell --headless`):
+  ```bash
+  npm run test:integration
+  ```
+- **View debug logs** (after toggling **Enable Logging** in extension preferences):
+  ```bash
+  journalctl -f -o cat /usr/bin/gnome-shell
+  ```
+  You can also run `./tools/logs` to inspect extension status and follow GNOME Shell logs.
+
+### Privacy & Security Posture
+
+- **Zero external access:** The extension performs no network requests, no direct filesystem reads/writes, no subprocess spawning, and never inspects window titles, `WM_CLASS`, or clipboard contents.
+- **Lock-screen isolation:** `"session-modes"` is intentionally restricted to `"user"`; GNOME Shell calls `disable()` and disconnects all handlers whenever the lock screen (`unlock-dialog`) activates.
+- **Release integrity:** Automated GitHub Releases publish a `.zip.sha256` checksum alongside the extension archive.
+
 ### Release Process
 
 To share a new version on the GitHub Releases tab:
 
-1.  **Update Version:** Increment the `version` field in `metadata.json`.
+1.  **Update Version:** Update the `version-name` field in `metadata.json`.
 2.  **Generate Bundle:** Run `make -f tools/Makefile` to generate the latest `.zip` in the `dist/` directory.
 3.  **Publish on GitHub:**
     - Navigate to **Releases** > **Draft a new release**.
@@ -107,7 +134,7 @@ To share a new version on the GitHub Releases tab:
 
 This project uses GitHub Actions to automate the creation of releases. When you are ready to publish a new version, follow these steps:
 
-1. **Update Version:** Increment the `version` field in `metadata.json` (and ensure your changes are committed).
+1. **Update Version:** Update the `version-name` field in `metadata.json` (and ensure your changes are committed).
 2. **Tag the Release:** Create a new git tag and push it to GitHub.
 
 ```bash
@@ -120,18 +147,20 @@ git push origin main --tags
 
 3. **Automated Build:** GitHub Actions will automatically:
    - Detect the new tag.
-   - Install build dependencies and run the `Makefile`.
-   - Generate the extension bundle.
-   - Create a new GitHub Release with the `.zip` file attached as a downloadable asset.
+   - Run formatting, ESLint, unit tests, property fuzz tests, and strict schema validation.
+   - Package the extension bundle and `.sha256` checksum.
+   - Create a new GitHub Release with the `.zip` and `.zip.sha256` assets attached.
 
 4. **Verify:** After about 60 seconds, check your **Releases** tab on GitHub to see the new version and its compiled extension package.
 
 ## Troubleshooting
 
-In case of update error please restart GNOME Shell via:
+In case of an update error, log out and log back in to reload GNOME Shell. To inspect extension status and runtime logs, run:
 
-- **Xorg:** Press `Alt` + `F2`, type `r`, and press `Enter`.
-- **Wayland:** Log out and log back in.
+```bash
+gnome-extensions info gnome-wobbly-windows@kyleabaker.github.com
+journalctl -f -o cat /usr/bin/gnome-shell
+```
 
 ## Video
 

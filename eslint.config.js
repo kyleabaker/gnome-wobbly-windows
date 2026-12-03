@@ -13,7 +13,6 @@ export default defineConfig([
       ecmaVersion: 2022,
       sourceType: 'module',
       globals: {
-        _: 'readonly',
         console: 'readonly',
         global: 'readonly',
       },
@@ -24,6 +23,14 @@ export default defineConfig([
     rules: {
       ...js.configs.recommended.rules,
       'prettier/prettier': 'error',
+    },
+  },
+  {
+    files: ['prefs.js'],
+    languageOptions: {
+      globals: {
+        global: 'off',
+      },
     },
   },
   {

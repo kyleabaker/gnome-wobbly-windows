@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
+# Resolve repository root regardless of current working directory
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
 # Create extensions folder if it doesn't exist and create symlink to root folder
-mkdir -p ~/.local/share/gnome-shell/extensions
-ln -sfn "$PWD" ~/.local/share/gnome-shell/extensions/gnome-wobbly-windows@kyleabaker.github.com
+mkdir -p "$HOME/.local/share/gnome-shell/extensions"
+ln -sfn "$ROOT_DIR" "$HOME/.local/share/gnome-shell/extensions/gnome-wobbly-windows@kyleabaker.github.com"

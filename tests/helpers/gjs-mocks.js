@@ -221,8 +221,9 @@ export const Main = {
   },
 };
 
-export class MockGioSettings {
+export class MockGioSettings extends SignalEmitter {
   constructor(initial = {}, { readOnlyKeys = [] } = {}) {
+    super();
     this._readOnlyKeys = new Set(readOnlyKeys);
     this._store = new Map([
       ['friction', 3.5],
@@ -236,6 +237,35 @@ export class MockGioSettings {
       ['enable-logging', false],
       ...Object.entries(initial),
     ]);
+    this._pending = null;
+    this.delayCount = 0;
+    this.applyCount = 0;
+    this.revertCount = 0;
+  }
+
+  delay() {
+    this.delayCount++;
+    if (!this._pending) {
+      this._pending = new Map();
+    }
+  }
+
+  apply() {
+    this.applyCount++;
+    if (!this._pending) return;
+    const entries = [...this._pending.entries()];
+    this._pending = null;
+    for (const [key, val] of entries) {
+      this._store.set(key, val);
+    }
+    for (const [key] of entries) {
+      this.emit('changed', key);
+    }
+  }
+
+  revert() {
+    this.revertCount++;
+    this._pending = null;
   }
 
   is_writable(key) {
@@ -243,43 +273,57 @@ export class MockGioSettings {
   }
 
   get_double(key) {
+    if (this._pending?.has(key)) {
+      return this._pending.get(key);
+    }
     return this._store.get(key);
   }
 
   set_double(key, val) {
-    if (this.is_writable(key)) {
+    if (!this.is_writable(key)) return;
+    if (this._pending) {
+      this._pending.set(key, val);
+    } else {
       this._store.set(key, val);
+      this.emit('changed', key);
     }
   }
 
   get_boolean(key) {
+    if (this._pending?.has(key)) {
+      return this._pending.get(key);
+    }
     return this._store.get(key);
   }
 
   set_boolean(key, val) {
-    if (this.is_writable(key)) {
+    if (!this.is_writable(key)) return;
+    if (this._pending) {
+      this._pending.set(key, val);
+    } else {
       this._store.set(key, val);
+      this.emit('changed', key);
     }
   }
 }
 
 export class Extension {
   constructor(settings = new MockGioSettings()) {
-    this._settings = settings;
+    this._mockSettings = settings;
   }
 
   getSettings() {
-    return this._settings;
+    return this._mockSettings;
   }
 }
 
 export class ExtensionPreferences {
   constructor(settings = new MockGioSettings()) {
-    this._settings = settings;
+    this._mockSettings = settings;
   }
 
   getSettings() {
-    return this._settings;
+    return this._mockSettings;
   }
 }
 
@@ -332,6 +376,10 @@ export class MockActionRow extends MockWidget {
 
   add_suffix(widget) {
     this._children.push(widget);
+  }
+
+  set_activatable_widget(widget) {
+    this.activatableWidget = widget;
   }
 }
 
