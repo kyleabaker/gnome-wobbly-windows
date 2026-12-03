@@ -49,7 +49,10 @@ const pow2 = (x) => x * x;
  */
 export class ResizeEffect extends Clutter.DeformEffect {
   static {
-    GObject.registerClass(this);
+    GObject.registerClass(
+      { GTypeName: 'GnomeWobblyWindowsResizeEffect' },
+      this
+    );
   }
 
   /**

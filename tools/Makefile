@@ -27,7 +27,7 @@ GNOME_EXTENSIONS := gnome-extensions
 METADATA := metadata.json
 DIST_DIR := ./dist
 SCHEMAS_DIR := schemas
-DIST_FILES := schemas src extension.js LICENSE metadata.json prefs.js README.md
+DIST_FILES := schemas src extension.js LICENSE metadata.json prefs.js
 
 # Colors for logging
 BLUE := \033[1;34m
@@ -48,10 +48,16 @@ define log_error
     echo -e "$(RED)[ERROR]$(NC) $1"
 endef
 
-# Read UUID from metadata.json (evaluated lazily)
-UUID = $(shell $(JQ) -r .uuid $(METADATA))
-ZIPNAME = $(UUID).zip
-ZIP_PATH = $(DIST_DIR)/$(ZIPNAME)
+# Strict UUID validation pattern (prevents shell/option/path injection)
+UUID_REGEX := ^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$$
+
+define read_valid_uuid
+	uuid="$$($(JQ) -r '.uuid // empty' "$(METADATA)")"
+	if [[ ! "$$uuid" =~ $(UUID_REGEX) ]]; then
+		$(call log_error,Invalid extension UUID in $(METADATA))
+		exit 1
+	fi
+endef
 
 # ---------------------------
 # Targets
@@ -61,11 +67,12 @@ ZIP_PATH = $(DIST_DIR)/$(ZIPNAME)
 
 all: zip
 
-# Check required build commands
+# Check required build commands and validate extension metadata
 check:
 	@for cmd in $(NPM) $(JQ) $(GLIB_COMPILE_SCHEMAS) $(ZIP); do \
 		command -v $$cmd >/dev/null 2>&1 || { $(call log_error,$$cmd is required but not installed.); exit 1; }; \
 	done
+	$(read_valid_uuid)
 
 # Clean dist folder
 clean:
@@ -117,14 +124,18 @@ build: clean test schemas
 # Create zip package
 zip: build
 	@$(call log_info,Creating zip package...)
-	(cd "$(DIST_DIR)" && $(ZIP) -r "$(ZIPNAME)" . >/dev/null)
-	@$(call log_info,Packaged as: $(ZIP_PATH))
+	$(read_valid_uuid)
+	zipname="$${uuid}.zip"
+	(cd "$(DIST_DIR)" && rm -f schemas/gschemas.compiled && $(ZIP) -r "./$${zipname}" . -x "*.compiled" >/dev/null)
+	$(call log_info,Packaged as: $(DIST_DIR)/$${zipname})
 
 # Install and enable extension
 install: zip
 	@command -v $(GNOME_EXTENSIONS) >/dev/null 2>&1 || { $(call log_error,$(GNOME_EXTENSIONS) is required but not installed.); exit 1; }
-	@$(call log_info,Installing GNOME extension...)
-	$(GNOME_EXTENSIONS) install "$(ZIP_PATH)" --force
-	@$(call log_info,Enabling GNOME extension...)
-	$(GNOME_EXTENSIONS) enable "$(UUID)"
-	@$(call log_info,Build and install complete. Please restart GNOME Shell (Alt+F2, r) or log out/in.)
+	$(read_valid_uuid)
+	zip_path="$(DIST_DIR)/$${uuid}.zip"
+	$(call log_info,Installing GNOME extension...)
+	$(GNOME_EXTENSIONS) install --force "$$zip_path"
+	$(call log_info,Enabling GNOME extension...)
+	$(GNOME_EXTENSIONS) enable "$$uuid"
+	$(call log_info,Build and install complete. Please restart GNOME Shell (Alt+F2, r) or log out/in.)

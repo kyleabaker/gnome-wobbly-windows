@@ -21,6 +21,11 @@ describe('WobblyEffect & ResizeEffect', () => {
   });
 
   describe('WobblyEffect', () => {
+    it('registers unique extension-namespaced GTypeName values (HIGH-02)', () => {
+      assert.equal(WobblyEffect.$gtypeName, 'GnomeWobblyWindowsWobblyEffect');
+      assert.equal(ResizeEffect.$gtypeName, 'GnomeWobblyWindowsResizeEffect');
+    });
+
     it('rounds fractional X_TILES/Y_TILES to integers and produces valid vertex coordinates (CRIT-01)', () => {
       const settings = new MockGioSettings({
         'x-tiles': 6.37,

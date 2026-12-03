@@ -236,6 +236,69 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
 
       ext.disable();
     });
+
+    it('does not resurrect ended move effects on post-grab size-changed and handles null-window grab-op-end (HIGH-01)', () => {
+      const settings = new MockGioSettings({ 'resize-effect': true });
+      const ext = new GnomeWobblyWindowsExtension(settings);
+      ext.enable();
+
+      const { metaWindow, actor } = createWindowWithActor();
+      global.set_window_actors([actor]);
+
+      // Start move grab, then end it while effect is still settling
+      global.display.emit('grab-op-begin', metaWindow, Meta.GrabOp.MOVING);
+      const originalEffect = actor.get_effect('gnome-wobbly-windows');
+      assert.ok(originalEffect);
+      assert.equal(originalEffect.ended, false);
+
+      global.display.emit('grab-op-end', metaWindow, Meta.GrabOp.MOVING);
+      assert.equal(originalEffect.ended, true);
+
+      // Post-grab size-change/size-changed on unmaximized window must NOT replace ended move effect
+      global.window_manager.emit(
+        'size-change',
+        actor,
+        Meta.SizeChange.UNMAXIMIZE,
+        null,
+        null
+      );
+      global.window_manager.emit('size-changed', actor);
+      const afterEffect = actor.get_effect('gnome-wobbly-windows');
+      assert.equal(afterEffect, originalEffect);
+      assert.equal(afterEffect.ended, true);
+
+      // During an active move grab (!effect.ended), size-changed refreshes the move effect
+      global.display.emit('grab-op-begin', metaWindow, Meta.GrabOp.MOVING);
+      const activeEffect = actor.get_effect('gnome-wobbly-windows');
+      assert.equal(activeEffect.ended, false);
+      global.window_manager.emit(
+        'size-change',
+        actor,
+        Meta.SizeChange.UNMAXIMIZE,
+        null,
+        null
+      );
+      global.window_manager.emit('size-changed', actor);
+      const refreshedEffect = actor.get_effect('gnome-wobbly-windows');
+      assert.ok(refreshedEffect);
+      assert.notEqual(refreshedEffect, activeEffect);
+      assert.equal(refreshedEffect.operationType, 'move');
+      assert.equal(refreshedEffect.ended, false);
+
+      // Null-window grab-op-end still ends the tracked grabbed actor's effect
+      global.display.emit('grab-op-end', null, Meta.GrabOp.MOVING);
+      assert.equal(refreshedEffect.ended, true);
+
+      // Starting a grab on another window cleans up a previously tracked grabbed actor
+      const win2 = createWindowWithActor();
+      global.display.emit('grab-op-begin', metaWindow, Meta.GrabOp.RESIZING_SE);
+      assert.ok(actor.get_effect('gnome-wobbly-windows'));
+      global.display.emit('grab-op-begin', win2.metaWindow, Meta.GrabOp.MOVING);
+      assert.equal(actor.get_effect('gnome-wobbly-windows'), null);
+      assert.ok(win2.actor.get_effect('gnome-wobbly-windows'));
+
+      ext.disable();
+    });
   });
 
   describe('Prefs Window', () => {
@@ -332,6 +395,26 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       // Verify findWidgetByType handles null or non-iterable parent safely (HIGH-04)
       assert.equal(prefs.findWidgetByType(null, Adw.HeaderBar), null);
       assert.equal(prefs.findWidgetByType({}, Adw.HeaderBar), null);
+
+      // Verify closing the preferences window releases all 9 widget references (MED-02)
+      window.emit('close-request');
+      for (const field of [
+        'frictionSlider',
+        'springKSlider',
+        'speedupFactor',
+        'massSlider',
+        'xTilesSlider',
+        'yTilesSlider',
+        'maximizeEffectSwitch',
+        'resizeEffectSwitch',
+        'enableLoggingSwitch',
+      ]) {
+        assert.equal(
+          prefs[field],
+          null,
+          `Expected prefs.${field} to be cleared on close-request`
+        );
+      }
     });
   });
 });
