@@ -6,9 +6,11 @@
   "type": "module",
   "scripts": {
     "test": "node --test --import ./tests/helpers/register.js 'tests/**/*.test.js'",
+    "test:fuzz": "node tests/fuzz/property-fuzz.mjs",
+    "test:fuzz:gjs": "gjs -m tests/fuzz/property-fuzz.mjs",
     "test:gi": "gjs -m tests/integration/gjs-gi.mjs",
     "test:compositor": "./tests/integration/compositor-test.sh",
-    "test:integration": "npm run test:gi && npm run test:compositor",
+    "test:integration": "npm run test:fuzz:gjs && npm run test:gi && npm run test:compositor",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write '**/*.{js,mjs,ts,xml,html,json,css,scss,yaml,yml,md}'",

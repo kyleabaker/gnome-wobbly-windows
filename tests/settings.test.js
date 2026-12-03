@@ -137,4 +137,20 @@ describe('Settings Data & Sanitization', () => {
     assert.equal(gioSettings.get_double('friction'), 0.1);
     assert.equal(gioSettings.get_double('x-tiles'), 6);
   });
+
+  it('resists Object.prototype key confusion in sanitizeNumericSetting (MED-05)', () => {
+    const protoKeys = [
+      'toString',
+      'valueOf',
+      'constructor',
+      '__proto__',
+      'UNKNOWN_KEY',
+      'MAXIMIZE_EFFECT',
+    ];
+    for (const key of protoKeys) {
+      assert.equal(sanitizeNumericSetting(key, NaN), 0);
+      assert.equal(sanitizeNumericSetting(key, undefined), 0);
+      assert.equal(sanitizeNumericSetting(key, 5), 5);
+    }
+  });
 });

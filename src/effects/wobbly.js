@@ -33,6 +33,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { WobblyModel } from '../models/wobbly.js';
 import {
   detachEffectActor,
+  isActorDestroyed,
   logEffect,
   readEffectSettings,
   stopEffectTimeline,
@@ -138,7 +139,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
       return;
     }
 
-    if (actor.is_destroyed()) {
+    if (isActorDestroyed(actor)) {
       return;
     }
 
@@ -150,16 +151,16 @@ export class WobblyEffect extends Clutter.DeformEffect {
       const [rawX = 0, rawY = 0] = actor.get_position() ?? [];
       const [rawMouseX = 0, rawMouseY = 0] = global.get_pointer() ?? [];
 
-      this.width = Number.isFinite(rawW) && rawW > 0 ? rawW : 0;
-      this.height = Number.isFinite(rawH) && rawH > 0 ? rawH : 0;
+      this.width = Number.isFinite(rawW) && rawW >= 1 ? rawW : 0;
+      this.height = Number.isFinite(rawH) && rawH >= 1 ? rawH : 0;
       this.newX = Number.isFinite(rawX) ? rawX : 0;
       this.newY = Number.isFinite(rawY) ? rawY : 0;
       this.oldX = this.newX;
       this.oldY = this.newY;
       this.mouseX = Number.isFinite(rawMouseX) ? rawMouseX : 0;
       this.mouseY = Number.isFinite(rawMouseY) ? rawMouseY : 0;
-      this.invWidth = this.width > 0 ? 1 / this.width : 0;
-      this.invHeight = this.height > 0 ? 1 / this.height : 0;
+      this.invWidth = this.width >= 1 ? 1 / this.width : 0;
+      this.invHeight = this.height >= 1 ? 1 / this.height : 0;
 
       this.stride = this.X_TILES + 1;
       const numPoints = this.stride * (this.Y_TILES + 1);
@@ -314,12 +315,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
    */
   // eslint-disable-next-line no-unused-vars
   on_move_event(actor, _allocation, _flags) {
-    if (
-      this._destroyed ||
-      !actor ||
-      actor.is_destroyed() ||
-      !this.wobblyModel
-    ) {
+    if (this._destroyed || isActorDestroyed(actor) || !this.wobblyModel) {
       return;
     }
 
@@ -328,20 +324,27 @@ export class WobblyEffect extends Clutter.DeformEffect {
       return;
     }
 
-    this.oldX = this.newX;
-    this.oldY = this.newY;
-    this.newX = nx;
-    this.newY = ny;
+    const deltaX = nx - this.newX;
+    const deltaY = ny - this.newY;
+    if (
+      (deltaX === 0 && deltaY === 0) ||
+      !Number.isFinite(deltaX) ||
+      !Number.isFinite(deltaY) ||
+      !Number.isFinite(this.deltaX - deltaX) ||
+      !Number.isFinite(this.deltaY - deltaY)
+    ) {
+      return;
+    }
 
-    const deltaX = this.newX - this.oldX;
-    const deltaY = this.newY - this.oldY;
-    if (deltaX === 0 && deltaY === 0) return;
-
-    this.deltaX -= deltaX;
-    this.deltaY -= deltaY;
-    this._dirty = true;
-
-    this.wobblyModel.move(deltaX, deltaY);
+    if (this.wobblyModel.move(deltaX, deltaY)) {
+      this.oldX = this.newX;
+      this.oldY = this.newY;
+      this.newX = nx;
+      this.newY = ny;
+      this.deltaX -= deltaX;
+      this.deltaY -= deltaY;
+      this._dirty = true;
+    }
   }
 
   /**
@@ -354,7 +357,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
     if (this._destroyed || !this.wobblyModel) return;
 
     const actor = this.get_actor();
-    if (!actor || actor.is_destroyed()) {
+    if (isActorDestroyed(actor)) {
       this.destroy();
       return;
     }
@@ -384,8 +387,13 @@ export class WobblyEffect extends Clutter.DeformEffect {
     }
     this.msecOld = msec;
 
-    if (numSteps > 0) {
+    if (numSteps > 0 && this.wobblyModel.movement) {
       this.wobblyModel.step(numSteps);
+      if (this.wobblyModel.resetOccurred) {
+        this.deltaX = 0;
+        this.deltaY = 0;
+        this.wobblyModel.resetOccurred = false;
+      }
       this._dirty = true;
     }
 
@@ -430,10 +438,16 @@ export class WobblyEffect extends Clutter.DeformEffect {
       !this.deformedX ||
       !this.deformedY ||
       !v ||
+      !Number.isFinite(this.invWidth) ||
+      !Number.isFinite(this.invHeight) ||
       this.invWidth <= 0 ||
       this.invHeight <= 0 ||
       !Number.isFinite(w) ||
-      !Number.isFinite(h)
+      !Number.isFinite(h) ||
+      !Number.isFinite(v.tx) ||
+      !Number.isFinite(v.ty) ||
+      !Number.isFinite(this.deltaX) ||
+      !Number.isFinite(this.deltaY)
     ) {
       return;
     }
@@ -451,7 +465,11 @@ export class WobblyEffect extends Clutter.DeformEffect {
     const x = this.deformedX[idx];
     const y = this.deformedY[idx];
 
-    v.x = (x + this.deltaX) * (w * this.invWidth);
-    v.y = (y + this.deltaY) * (h * this.invHeight);
+    const nextX = (x + this.deltaX) * (w * this.invWidth);
+    const nextY = (y + this.deltaY) * (h * this.invHeight);
+    if (Number.isFinite(nextX) && Number.isFinite(nextY)) {
+      v.x = nextX;
+      v.y = nextY;
+    }
   }
 }

@@ -31,6 +31,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import { createSettingsData, reconcileSettings } from './src/settings/data.js';
+import { isActorDestroyed } from './src/effects/common.js';
 import { WobblyEffect } from './src/effects/wobbly.js';
 import { ResizeEffect } from './src/effects/resize.js';
 import { getMaximizedFlags } from './src/helpers/getMaximized.js';
@@ -90,7 +91,7 @@ export default class GnomeWobblyWindowsExtension extends Extension {
         }
 
         const actor = window.get_compositor_private();
-        if (!actor || actor.is_destroyed()) {
+        if (isActorDestroyed(actor)) {
           return;
         }
 
@@ -124,7 +125,7 @@ export default class GnomeWobblyWindowsExtension extends Extension {
       (_display, window, _op) => {
         const actor = window?.get_compositor_private?.() ?? this._grabbedActor;
         this._grabbedActor = null;
-        if (!actor || actor.is_destroyed?.()) {
+        if (isActorDestroyed(actor)) {
           return;
         }
 
@@ -138,12 +139,15 @@ export default class GnomeWobblyWindowsExtension extends Extension {
     this.startResizeOpId = global.window_manager.connect(
       'size-change',
       // eslint-disable-next-line no-unused-vars
-      (_wm, actor, op, _oldFrameRect, _oldBufferRect) => {
-        if (!actor || actor.is_destroyed() || !actor.meta_window) {
+      (_wm, actor, op, oldFrameRect, _oldBufferRect) => {
+        if (isActorDestroyed(actor) || !actor.meta_window) {
           return;
         }
 
-        this._pendingSourceRects.set(actor, actor.meta_window.get_frame_rect());
+        this._pendingSourceRects.set(actor, {
+          rect: oldFrameRect ?? actor.meta_window.get_frame_rect(),
+          op,
+        });
 
         if (
           op !== Meta.SizeChange.UNMAXIMIZE ||
@@ -169,17 +173,13 @@ export default class GnomeWobblyWindowsExtension extends Extension {
     this.endResizeOpId = global.window_manager.connect(
       'size-changed',
       (wm, actor) => {
-        const sourceRect = actor ? this._pendingSourceRects?.get(actor) : null;
+        const pending = actor ? this._pendingSourceRects?.get(actor) : null;
+        const sourceRect = pending?.rect ?? null;
         if (actor) {
           this._pendingSourceRects?.delete(actor);
         }
 
-        if (
-          !actor ||
-          actor.is_destroyed() ||
-          !sourceRect ||
-          !actor.meta_window
-        ) {
+        if (isActorDestroyed(actor) || !sourceRect || !actor.meta_window) {
           return;
         }
 
@@ -198,17 +198,25 @@ export default class GnomeWobblyWindowsExtension extends Extension {
             Main.layoutManager?.monitors?.[actor.meta_window.get_monitor()];
 
           const monitorRight = monitor ? monitor.x + monitor.width : 0;
-          // check if the window is maximized vertically
+          const isMaximizeOp = pending.op === Meta.SizeChange.MAXIMIZE;
+          const rectChanged =
+            sourceRect.x !== targetRect.x ||
+            sourceRect.y !== targetRect.y ||
+            sourceRect.width !== targetRect.width ||
+            sourceRect.height !== targetRect.height;
+          // check if the window is maximized
           if (
-            maximizedFlags === Meta.MaximizeFlags.BOTH ||
-            (maximizedFlags === Meta.MaximizeFlags.VERTICAL &&
-              monitor &&
-              (sourceRect.y !== targetRect.y ||
-                sourceRect.y + sourceRect.height !==
-                  targetRect.y + targetRect.height ||
-                (sourceRect.x === monitor.x) !== (targetRect.x === monitor.x) ||
-                (sourceRect.x + sourceRect.width === monitorRight) !==
-                  (targetRect.x + targetRect.width === monitorRight)))
+            isMaximizeOp &&
+            ((maximizedFlags === Meta.MaximizeFlags.BOTH && rectChanged) ||
+              (maximizedFlags === Meta.MaximizeFlags.VERTICAL &&
+                monitor &&
+                (sourceRect.y !== targetRect.y ||
+                  sourceRect.y + sourceRect.height !==
+                    targetRect.y + targetRect.height ||
+                  (sourceRect.x === monitor.x) !==
+                    (targetRect.x === monitor.x) ||
+                  (sourceRect.x + sourceRect.width === monitorRight) !==
+                    (targetRect.x + targetRect.width === monitorRight))))
           ) {
             actor.add_effect_with_name(
               EFFECT_NAME,
@@ -283,7 +291,7 @@ export default class GnomeWobblyWindowsExtension extends Extension {
    * @param {Clutter.Actor} actor
    */
   destroyActorEffect(actor) {
-    if (!actor || actor.is_destroyed()) {
+    if (isActorDestroyed(actor)) {
       return;
     }
 

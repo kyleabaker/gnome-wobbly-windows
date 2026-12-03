@@ -1,21 +1,25 @@
 /*
  * Real Adw + GTK4 Preferences UI integration check running against a live display.
- * Verifies Prefs.fillPreferencesWindow, slider rounding, and Reset button behavior
- * with real Adw.PreferencesWindow, Adw.HeaderBar, Gtk.Scale, Gtk.Switch, and Gio.Settings.
+ * Loads GNOME Shell's ExtensionPreferences resource, imports the real Prefs class
+ * from prefs.js, and verifies fillPreferencesWindow, slider rounding, Reset button
+ * behavior, findWidgetByType guards, and close-request cleanup with real Adw/GTK4
+ * widgets and Gio.Settings.
  */
 'use strict';
 
+import GIRepository from 'gi://GIRepository';
 import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
-import {
-  DEFAULT_SETTINGS,
-  SETTINGS_RANGES,
-  createSettingsData,
-  reconcileSettings,
-} from '../../src/settings/data.js';
+import { DEFAULT_SETTINGS } from '../../src/settings/data.js';
+
+function assert(condition, message) {
+  if (!condition) {
+    throw new Error(`Assertion failed: ${message}`);
+  }
+}
 
 function assertEqual(actual, expected, message) {
   if (actual !== expected) {
@@ -25,179 +29,236 @@ function assertEqual(actual, expected, message) {
   }
 }
 
-Adw.init();
-
-const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
-const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
-  schemaDir,
-  Gio.SettingsSchemaSource.get_default(),
-  false
-);
-const schema = schemaSource.lookup(
-  'org.gnome.shell.extensions.com.github.kyleabaker.gnome-wobbly-windows',
-  true
-);
-const tmpDir = GLib.dir_make_tmp('wobbly-prefs-ui-XXXXXX');
-const keyfilePath = GLib.build_filenamev([tmpDir, 'prefs.keyfile']);
-GLib.file_set_contents(
-  keyfilePath,
-  [
-    '[org/gnome/shell/extensions/com/github/kyleabaker/gnome-wobbly-windows]',
-    'x-tiles=11.42',
-    'friction=7.25',
-    'enable-logging=true',
-    '',
-  ].join('\n')
-);
-
-const backend = Gio.keyfile_settings_backend_new(keyfilePath, '/', null);
-const settings = Gio.Settings.new_full(schema, backend, null);
-reconcileSettings(settings);
-const settingsData = createSettingsData(settings);
-
-assertEqual(
-  settingsData.X_TILES.get(),
-  11,
-  'Reconciled initial X_TILES in keyfile'
-);
-
-const prefWin = new Adw.PreferencesWindow({
-  default_width: 750,
-  default_height: 580,
-});
-const page = Adw.PreferencesPage.new();
-page.set_title('GNOME Wobbly Windows');
-const group = Adw.PreferencesGroup.new();
-
-const addRealSlider = (label, accessor, range) => {
-  const step = 10 ** -range.digits;
-  const scale = new Gtk.Scale({
-    digits: range.digits,
-    adjustment: new Gtk.Adjustment({
-      lower: range.min,
-      upper: range.max,
-      step_increment: step,
-      page_increment: Math.min(step * 10, range.max - range.min),
-    }),
-    value_pos: Gtk.PositionType.RIGHT,
-    hexpand: true,
-    halign: Gtk.Align.END,
-  });
-  scale.set_draw_value(true);
-  scale.set_value(accessor.get());
-  scale.set_size_request(400, 15);
-  const factor = 10 ** range.digits;
-  scale.connect('value-changed', (sw) => {
-    const rounded = Math.round(sw.get_value() * factor) / factor;
-    if (rounded !== accessor.get()) {
-      accessor.set(rounded);
+function registerExtensionsResource() {
+  const repo = GIRepository.Repository.dup_default
+    ? GIRepository.Repository.dup_default()
+    : GIRepository.Repository.get_default();
+  for (const dir of [
+    '/usr/lib/x86_64-linux-gnu/gnome-shell/girepository-1.0',
+    '/usr/lib/x86_64-linux-gnu/gnome-extensions-app/girepository-1.0',
+    '/usr/lib64/gnome-shell/girepository-1.0',
+    '/usr/lib64/gnome-extensions-app/girepository-1.0',
+    '/usr/lib/gnome-shell/girepository-1.0',
+    '/usr/lib/gnome-extensions-app/girepository-1.0',
+    '/usr/lib/x86_64-linux-gnu/gnome-shell',
+    '/usr/lib64/gnome-shell',
+    '/usr/lib/gnome-shell',
+  ]) {
+    if (GLib.file_test(dir, GLib.FileTest.IS_DIR)) {
+      repo.prepend_search_path(dir);
+      repo.prepend_library_path(dir);
     }
-  });
-  const row = Adw.ActionRow.new();
-  row.set_title(label);
-  row.add_suffix(scale);
-  group.add(row);
-  return scale;
-};
+  }
 
-const addRealSwitch = (label, accessor) => {
-  const sw = new Gtk.Switch({ hexpand: true, halign: Gtk.Align.END });
-  sw.set_active(accessor.get());
-  sw.set_valign(Gtk.Align.CENTER);
-  sw.connect('state-set', (widget) => {
-    const val = widget.get_active();
-    if (val !== accessor.get()) {
-      accessor.set(val);
-    }
-    return false;
-  });
-  const row = Adw.ActionRow.new();
-  row.set_title(label);
-  row.add_suffix(sw);
-  group.add(row);
-  return sw;
-};
+  const candidates = [
+    '/usr/share/gnome-shell/org.gnome.Shell.Extensions.src.gresource',
+    '/usr/local/share/gnome-shell/org.gnome.Shell.Extensions.src.gresource',
+  ];
+  const gresourcePath = candidates.find((p) =>
+    GLib.file_test(p, GLib.FileTest.IS_REGULAR)
+  );
+  if (!gresourcePath) {
+    throw new Error(
+      'Unable to locate org.gnome.Shell.Extensions.src.gresource'
+    );
+  }
 
-const xTilesScale = addRealSlider(
-  'X Tiles',
-  settingsData.X_TILES,
-  SETTINGS_RANGES.X_TILES
-);
-const frictionScale = addRealSlider(
-  'Friction',
-  settingsData.FRICTION,
-  SETTINGS_RANGES.FRICTION
-);
-const loggingSwitch = addRealSwitch(
-  'Enable Logging',
-  settingsData.ENABLE_LOGGING
-);
+  const resource = Gio.Resource.load(gresourcePath);
+  resource._register();
+}
 
-page.add(group);
-prefWin.add(page);
-
-function findWidgetByType(parent, type) {
-  if (!parent || typeof parent[Symbol.iterator] !== 'function') {
+function findButtonByTooltip(parent, tooltipText, visited = new Set()) {
+  if (
+    !parent ||
+    typeof parent !== 'object' ||
+    typeof parent[Symbol.iterator] !== 'function' ||
+    visited.has(parent)
+  ) {
     return null;
   }
-  for (const child of [...parent]) {
-    if (child instanceof type) return child;
-    const match = findWidgetByType(child, type);
+  visited.add(parent);
+  for (const child of parent) {
+    if (!child || typeof child !== 'object') continue;
+    if (child instanceof Gtk.Button && child.tooltip_text === tooltipText) {
+      return child;
+    }
+    const match = findButtonByTooltip(child, tooltipText, visited);
     if (match) return match;
   }
   return null;
 }
 
-const headerBar = findWidgetByType(prefWin.get_content(), Adw.HeaderBar);
-if (!headerBar) {
-  throw new Error(
+registerExtensionsResource();
+const { default: Prefs } = await import('../../prefs.js');
+
+Adw.init();
+
+const rootDir = GLib.get_current_dir();
+const metadataBytes = GLib.file_get_contents(
+  GLib.build_filenamev([rootDir, 'metadata.json'])
+)[1];
+const metadata = JSON.parse(new globalThis.TextDecoder().decode(metadataBytes));
+
+const schemaDir = GLib.build_filenamev([rootDir, 'schemas']);
+const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
+  schemaDir,
+  Gio.SettingsSchemaSource.get_default(),
+  false
+);
+const schema = schemaSource.lookup(metadata['settings-schema'], true);
+assert(schema !== null, 'Compiled GSettings schema must load');
+
+const tmpDir = GLib.dir_make_tmp('wobbly-prefs-ui-XXXXXX');
+const keyfilePath = GLib.build_filenamev([tmpDir, 'prefs.keyfile']);
+let prefWin = null;
+
+try {
+  GLib.file_set_contents(
+    keyfilePath,
+    [
+      '[org/gnome/shell/extensions/com/github/kyleabaker/gnome-wobbly-windows]',
+      'x-tiles=11.42',
+      'friction=7.25',
+      'enable-logging=true',
+      '',
+    ].join('\n')
+  );
+
+  const backend = Gio.keyfile_settings_backend_new(keyfilePath, '/', null);
+  const settings = Gio.Settings.new_full(schema, backend, null);
+
+  const prefs = new Prefs({
+    ...metadata,
+    dir: Gio.File.new_for_path(rootDir),
+    path: rootDir,
+  });
+  prefs.getSettings = () => settings;
+
+  prefWin = new Adw.PreferencesWindow();
+  prefs.fillPreferencesWindow(prefWin);
+
+  // Verify reconcileSettings() healed persisted fractional values via real Prefs.fillPreferencesWindow
+  assertEqual(
+    settings.get_double('x-tiles'),
+    11,
+    'Reconciled initial x-tiles in keyfile'
+  );
+  assertEqual(
+    settings.get_double('friction'),
+    7.3,
+    'Reconciled initial friction in keyfile'
+  );
+  assertEqual(
+    prefs.xTilesSlider.get_value(),
+    11,
+    'Initial X Tiles slider reflects reconciled setting'
+  );
+  assertEqual(
+    prefs.enableLoggingSwitch.get_active(),
+    true,
+    'Initial Enable Logging switch reflects keyfile setting'
+  );
+
+  // Verify real Adw.HeaderBar discovery and Reset button packing
+  const headerBar = prefs.findWidgetByType(
+    prefWin.get_content(),
+    Adw.HeaderBar
+  );
+  assert(
+    headerBar !== null,
     'Adw.HeaderBar must be discoverable inside Adw.PreferencesWindow'
   );
+  const resetBtn = findButtonByTooltip(headerBar, 'Reset to Defaults');
+  assert(
+    resetBtn !== null,
+    'Reset to Defaults Gtk.Button must be packed in Adw.HeaderBar'
+  );
+
+  // Guard checks on real Prefs.findWidgetByType (HIGH-04)
+  assertEqual(
+    prefs.findWidgetByType('a', Adw.HeaderBar),
+    null,
+    'findWidgetByType must ignore primitive string iterables'
+  );
+  assertEqual(
+    prefs.findWidgetByType(prefWin.get_content(), null),
+    null,
+    'findWidgetByType must ignore non-function type'
+  );
+
+  // Simulate fractional GTK4 Scale adjustment and verify rounded setting persistence
+  prefs.xTilesSlider.set_value(13.48);
+  assertEqual(
+    settings.get_double('x-tiles'),
+    13,
+    'Real Gtk.Scale rounds fractional value to integer 13'
+  );
+
+  prefs.frictionSlider.set_value(4.56);
+  assertEqual(
+    settings.get_double('friction'),
+    4.6,
+    'Real Gtk.Scale rounds friction to 1 decimal place'
+  );
+
+  // Verify real Gtk.Switch toggle
+  prefs.enableLoggingSwitch.set_active(false);
+  assertEqual(
+    prefs.enableLoggingSwitch.get_active(),
+    false,
+    'Real Gtk.Switch supports set_active(false)'
+  );
+
+  // Trigger real Reset button click handler from prefs.js
+  resetBtn.emit('clicked');
+  assertEqual(
+    settings.get_double('x-tiles'),
+    DEFAULT_SETTINGS.X_TILES,
+    'Reset X Tiles setting'
+  );
+  assertEqual(
+    settings.get_double('friction'),
+    DEFAULT_SETTINGS.FRICTION,
+    'Reset Friction setting'
+  );
+  assertEqual(
+    prefs.xTilesSlider.get_value(),
+    DEFAULT_SETTINGS.X_TILES,
+    'Reset X Tiles slider'
+  );
+  assertEqual(
+    prefs.frictionSlider.get_value(),
+    DEFAULT_SETTINGS.FRICTION,
+    'Reset Friction slider'
+  );
+  assertEqual(
+    prefs.enableLoggingSwitch.get_active(),
+    DEFAULT_SETTINGS.ENABLE_LOGGING,
+    'Reset Enable Logging switch'
+  );
+
+  // Verify close-request clears all 9 widget fields on Prefs (MED-02)
+  prefWin.emit('close-request');
+  for (const field of [
+    'frictionSlider',
+    'springKSlider',
+    'speedupFactor',
+    'massSlider',
+    'xTilesSlider',
+    'yTilesSlider',
+    'maximizeEffectSwitch',
+    'resizeEffectSwitch',
+    'enableLoggingSwitch',
+  ]) {
+    assertEqual(prefs[field], null, `close-request must clear prefs.${field}`);
+  }
+} finally {
+  if (prefWin) {
+    prefWin.destroy();
+  }
+  GLib.unlink(keyfilePath);
+  GLib.rmdir(tmpDir);
 }
-const resetBtn = new Gtk.Button({
-  valign: Gtk.Align.CENTER,
-  tooltip_text: 'Reset to Defaults',
-});
-resetBtn.set_icon_name('edit-clear');
-headerBar.pack_start(resetBtn);
-
-// Simulate fractional GTK4 Scale adjustment and verify rounded setting persistence
-xTilesScale.set_value(13.48);
-assertEqual(
-  settings.get_double('x-tiles'),
-  13,
-  'Real Gtk.Scale rounds fractional value to integer 13'
-);
-
-frictionScale.set_value(4.56);
-assertEqual(
-  settings.get_double('friction'),
-  4.6,
-  'Real Gtk.Scale rounds friction to 1 decimal place'
-);
-
-// Verify real Gtk.Switch toggle and reset via set_active (HIGH-01 regression check)
-loggingSwitch.set_active(false);
-assertEqual(
-  loggingSwitch.get_active(),
-  false,
-  'Real Gtk.Switch supports set_active(false)'
-);
-
-settingsData.X_TILES.set(DEFAULT_SETTINGS.X_TILES);
-settingsData.FRICTION.set(DEFAULT_SETTINGS.FRICTION);
-xTilesScale.set_value(settingsData.X_TILES.get());
-frictionScale.set_value(settingsData.FRICTION.get());
-assertEqual(xTilesScale.get_value(), DEFAULT_SETTINGS.X_TILES, 'Reset X Tiles');
-assertEqual(
-  frictionScale.get_value(),
-  DEFAULT_SETTINGS.FRICTION,
-  'Reset Friction'
-);
-
-prefWin.destroy();
-GLib.unlink(keyfilePath);
-GLib.rmdir(tmpDir);
 
 console.log(
   '[prefs-ui] Real Adw/GTK4 Preferences UI integration checks passed'

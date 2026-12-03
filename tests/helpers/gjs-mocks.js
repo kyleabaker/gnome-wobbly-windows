@@ -208,8 +208,9 @@ export const Meta = {
   SizeChange: {
     MAXIMIZE: 0,
     UNMAXIMIZE: 1,
-    TILE: 2,
-    FULLSCREEN: 3,
+    FULLSCREEN: 2,
+    UNFULLSCREEN: 3,
+    MONITOR_MOVE: 4,
   },
 };
 
