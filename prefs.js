@@ -167,6 +167,13 @@ export default class Prefs extends ExtensionPreferences {
     this.addResetButton(window, settingsData, controls);
 
     window.add(page);
+
+    window.connect?.('close-request', () => {
+      for (const ctrl of controls) {
+        this[ctrl.field] = null;
+      }
+      return false;
+    });
   }
 
   /**

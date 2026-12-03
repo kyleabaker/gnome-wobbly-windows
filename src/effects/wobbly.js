@@ -50,7 +50,10 @@ export class WobblyEffect extends Clutter.DeformEffect {
   static CLUTTER_TIMELINE_DURATION = 1000 * 1000;
 
   static {
-    GObject.registerClass(this);
+    GObject.registerClass(
+      { GTypeName: 'GnomeWobblyWindowsWobblyEffect' },
+      this
+    );
   }
 
   /**

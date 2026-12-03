@@ -66,6 +66,7 @@ export default class GnomeWobblyWindowsExtension extends Extension {
     this.settingsData = createSettingsData(settings);
 
     this._pendingSourceRects = new WeakMap();
+    this._grabbedActor = null;
     this.grabOpBeginId = null;
     this.grabOpEndId = null;
     this.startResizeOpId = null;
@@ -93,7 +94,12 @@ export default class GnomeWobblyWindowsExtension extends Extension {
           return;
         }
 
+        if (this._grabbedActor && this._grabbedActor !== actor) {
+          this.destroyActorEffect(this._grabbedActor);
+        }
+
         this.destroyActorEffect(actor);
+        this._grabbedActor = actor;
 
         if (
           Meta.GrabOp.MOVING === op ||
@@ -116,12 +122,9 @@ export default class GnomeWobblyWindowsExtension extends Extension {
       'grab-op-end',
       // eslint-disable-next-line no-unused-vars
       (_display, window, _op) => {
-        if (!window) {
-          return;
-        }
-
-        const actor = window.get_compositor_private();
-        if (!actor || actor.is_destroyed()) {
+        const actor = window?.get_compositor_private?.() ?? this._grabbedActor;
+        this._grabbedActor = null;
+        if (!actor || actor.is_destroyed?.()) {
           return;
         }
 
@@ -218,7 +221,7 @@ export default class GnomeWobblyWindowsExtension extends Extension {
         } else {
           // check if the window is moved
           const effect = actor.get_effect(EFFECT_NAME);
-          if (effect && 'move' === effect.operationType) {
+          if (effect && 'move' === effect.operationType && !effect.ended) {
             this.destroyActorEffect(actor);
             actor.add_effect_with_name(
               EFFECT_NAME,
@@ -232,6 +235,9 @@ export default class GnomeWobblyWindowsExtension extends Extension {
     this.destroyId = global.window_manager.connect('destroy', (wm, actor) => {
       if (actor) {
         this._pendingSourceRects?.delete(actor);
+        if (this._grabbedActor === actor) {
+          this._grabbedActor = null;
+        }
       }
       this.destroyActorEffect(actor);
     });
@@ -243,6 +249,7 @@ export default class GnomeWobblyWindowsExtension extends Extension {
   disable() {
     this.settingsData = null;
     this._pendingSourceRects = null;
+    this._grabbedActor = null;
 
     if (this.grabOpBeginId) {
       global.display.disconnect(this.grabOpBeginId);

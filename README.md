@@ -28,11 +28,16 @@ Optimizations and bugfixes:
 If you have `curl` and `jq` installed, you can install the latest release directly without cloning the repository:
 
 ```bash
-curl -s https://api.github.com/repos/kyleabaker/gnome-wobbly-windows/releases/latest \
-| jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url' \
-| xargs curl -L -o extension.zip \
-&& gnome-extensions install --force extension.zip \
-&& rm extension.zip
+(
+  set -euo pipefail
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' EXIT
+  url="$(curl -fsSL --proto '=https' --tlsv1.2 https://api.github.com/repos/kyleabaker/gnome-wobbly-windows/releases/latest \
+    | jq -r '[.assets[] | select(.name | endswith(".zip")) | .browser_download_url][0] // empty')"
+  [[ -n "$url" ]]
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$tmpdir/extension.zip" "$url"
+  gnome-extensions install --force "$tmpdir/extension.zip"
+)
 ```
 
 > **Note:** After running this, you must **restart GNOME Shell** (`Alt`+`F2`, type `r`, `Enter` on Xorg) or log out/in (on Wayland) for the extension to appear in your list. Then, enable it via the "Extensions" app.

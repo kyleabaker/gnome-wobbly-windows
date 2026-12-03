@@ -177,7 +177,13 @@ export const Clutter = {
 };
 
 export const GObject = {
-  registerClass: (cls) => cls,
+  registerClass: (metaOrCls, maybeCls) => {
+    const cls = maybeCls ?? metaOrCls;
+    if (maybeCls && metaOrCls && typeof metaOrCls === 'object') {
+      cls.$gtypeName = metaOrCls.GTypeName;
+    }
+    return cls;
+  },
 };
 
 export const Meta = {
