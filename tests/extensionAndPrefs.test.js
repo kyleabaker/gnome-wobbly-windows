@@ -200,7 +200,9 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
         null
       );
 
-      // Both A and B must still receive their 'maximized' effects when size-changed arrives
+      // Both A and B transition to maximized frame rects and receive 'maximized' effects
+      winA.metaWindow.setFrameRect({ x: 0, y: 0, width: 1920, height: 1080 });
+      winB.metaWindow.setFrameRect({ x: 0, y: 0, width: 1920, height: 1080 });
       global.window_manager.emit('size-changed', winA.actor);
       global.window_manager.emit('size-changed', winB.actor);
       assert.equal(
@@ -299,6 +301,71 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
 
       ext.disable();
     });
+
+    it('uses oldFrameRect and skips spurious maximize wobble on UNFULLSCREEN, MONITOR_MOVE, or unchanged geometry (MED-07, MED-04)', () => {
+      const settings = new MockGioSettings({ 'maximize-effect': true });
+      const ext = new GnomeWobblyWindowsExtension(settings);
+      ext.enable();
+
+      // Already-maximized window transitioning UNFULLSCREEN must NOT trigger maximize wobble
+      const { actor: maxActor, metaWindow: maxWin } = createWindowWithActor({
+        x: 0,
+        y: 32,
+        width: 1920,
+        height: 1048,
+        maxH: true,
+        maxV: true,
+      });
+      maxActor.is_destroyed = undefined; // plain Clutter.Actor without is_destroyed()
+      global.window_manager.emit(
+        'size-change',
+        maxActor,
+        Meta.SizeChange.UNFULLSCREEN,
+        { x: 0, y: 0, width: 1920, height: 1080 },
+        null
+      );
+      global.window_manager.emit('size-changed', maxActor);
+      assert.equal(maxActor.get_effect('gnome-wobbly-windows'), null);
+
+      // MONITOR_MOVE on already-maximized window must NOT trigger maximize wobble
+      global.window_manager.emit(
+        'size-change',
+        maxActor,
+        Meta.SizeChange.MONITOR_MOVE,
+        { x: 1920, y: 32, width: 1920, height: 1048 },
+        null
+      );
+      global.window_manager.emit('size-changed', maxActor);
+      assert.equal(maxActor.get_effect('gnome-wobbly-windows'), null);
+
+      // No-op MAXIMIZE where sourceRect === targetRect must NOT trigger maximize wobble
+      global.window_manager.emit(
+        'size-change',
+        maxActor,
+        Meta.SizeChange.MAXIMIZE,
+        { x: 0, y: 32, width: 1920, height: 1048 },
+        null
+      );
+      global.window_manager.emit('size-changed', maxActor);
+      assert.equal(maxActor.get_effect('gnome-wobbly-windows'), null);
+
+      // Real MAXIMIZE with distinct oldFrameRect (even if metaWindow.get_frame_rect() already updated) triggers wobble
+      maxWin.setFrameRect({ x: 0, y: 32, width: 1920, height: 1048 });
+      global.window_manager.emit(
+        'size-change',
+        maxActor,
+        Meta.SizeChange.MAXIMIZE,
+        { x: 100, y: 100, width: 800, height: 600 },
+        null
+      );
+      global.window_manager.emit('size-changed', maxActor);
+      assert.equal(
+        maxActor.get_effect('gnome-wobbly-windows')?.operationType,
+        'maximized'
+      );
+
+      ext.disable();
+    });
   });
 
   describe('Prefs Window', () => {
@@ -392,9 +459,23 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       );
       assert.equal(prefs.enableLoggingSwitch.get_active(), false);
 
-      // Verify findWidgetByType handles null or non-iterable parent safely (HIGH-04)
+      // Verify findWidgetByType guards null, non-iterable, string iterables, cycles, non-function types, and excessive depth (HIGH-04)
       assert.equal(prefs.findWidgetByType(null, Adw.HeaderBar), null);
       assert.equal(prefs.findWidgetByType({}, Adw.HeaderBar), null);
+      assert.equal(prefs.findWidgetByType('a', Adw.HeaderBar), null);
+      assert.equal(prefs.findWidgetByType(window.get_content(), null), null);
+      assert.equal(prefs.findWidgetByType(window.get_content(), {}), null);
+
+      const cyclicA = [];
+      const cyclicB = [cyclicA];
+      cyclicA.push(cyclicB);
+      assert.equal(prefs.findWidgetByType(cyclicA, Adw.HeaderBar), null);
+
+      let deep = [new Adw.HeaderBar()];
+      for (let i = 0; i < 80; i++) {
+        deep = [deep];
+      }
+      assert.equal(prefs.findWidgetByType(deep, Adw.HeaderBar), null);
 
       // Verify closing the preferences window releases all 9 widget references (MED-02)
       window.emit('close-request');

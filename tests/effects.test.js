@@ -8,6 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { WobblyEffect } from '../src/effects/wobbly.js';
 import { ResizeEffect } from '../src/effects/resize.js';
+import { isActorDestroyed } from '../src/effects/common.js';
 import { createSettingsData } from '../src/settings/data.js';
 import {
   MockActor,
@@ -181,6 +182,83 @@ describe('WobblyEffect & ResizeEffect', () => {
       assert.equal(zeroEffect._destroyed, true);
       assert.equal(zeroEffect.moveEvent, null);
     });
+
+    it('guards sub-pixel dimensions, non-finite vertices, divergence delta reset, and stationary frame churn (HIGH-03, MED-06)', () => {
+      const settingsData = createSettingsData(new MockGioSettings());
+
+      // Sub-pixel actor width/height (< 1) must not overflow invWidth/invHeight to Infinity -> NaN
+      const tinyEffect = new WobblyEffect({ settingsData, op: 'move' });
+      const tinyActor = new MockActor({ width: 1e-315, height: 1e-315 });
+      tinyActor.add_effect_with_name('wobbly', tinyEffect);
+      assert.equal(tinyEffect.invWidth, 0);
+      assert.equal(tinyEffect.invHeight, 0);
+      const tinyV = { tx: 0.5, ty: 0.5, x: 10, y: 20 };
+      tinyEffect.vfunc_deform_vertex(100, 100, tinyV);
+      assert.equal(tinyV.x, 10);
+      assert.equal(tinyV.y, 20);
+      tinyEffect.destroy();
+
+      // Stationary grabbed window skips redundant step()/invalidate() after initial frame (MED-06)
+      const effect = new WobblyEffect({ settingsData, op: 'move' });
+      const actor = new MockActor({ width: 600, height: 400, x: 50, y: 50 });
+      actor.add_effect_with_name('wobbly', effect);
+
+      effect.timerId.emit('new-frame', 0);
+      assert.equal(effect.invalidatedCount, 1);
+      effect.timerId.emit('new-frame', 20);
+      effect.timerId.emit('new-frame', 40);
+      effect.timerId.emit('new-frame', 60);
+      assert.equal(
+        effect.invalidatedCount,
+        1,
+        'Stationary grabbed window must not step or invalidate repeatedly'
+      );
+
+      // Extreme move jump exceeding model bounds is rejected cleanly without desyncing deltaX/Y
+      actor.set_position(1e308, -1e308);
+      actor.emit('notify::allocation', null, 0);
+      assert.equal(effect.deltaX, 0);
+      assert.equal(effect.deltaY, 0);
+
+      // Non-finite v.tx/v.ty or deltaX/deltaY must not poison vertex coordinates
+      const badV = { tx: NaN, ty: Infinity, x: 42, y: 84 };
+      effect.vfunc_deform_vertex(600, 400, badV);
+      assert.equal(badV.x, 42);
+      assert.equal(badV.y, 84);
+
+      // Divergence reset in WobblyModel clears effect.deltaX and effect.deltaY
+      actor.set_position(150, 150);
+      actor.emit('notify::allocation', null, 0);
+      assert.notEqual(effect.deltaX, 0);
+      effect.wobblyModel.objects[1].velocityX = 1e20;
+      effect.timerId.emit('new-frame', 80);
+      assert.equal(effect.deltaX, 0);
+      assert.equal(effect.deltaY, 0);
+      assert.equal(effect.wobblyModel.resetOccurred, false);
+
+      effect.destroy();
+    });
+
+    it('handles plain Clutter.Actor objects without is_destroyed() safely (MED-04)', () => {
+      assert.equal(isActorDestroyed(null), true);
+      assert.equal(isActorDestroyed({}), false);
+      assert.equal(isActorDestroyed({ is_destroyed: () => true }), true);
+      assert.equal(isActorDestroyed({ is_destroyed: () => false }), false);
+
+      const settingsData = createSettingsData(new MockGioSettings());
+      const actor = new MockActor({ width: 500, height: 400, x: 10, y: 20 });
+      actor.is_destroyed = undefined;
+
+      const effect = new WobblyEffect({ settingsData, op: 'move' });
+      assert.doesNotThrow(() => {
+        actor.add_effect_with_name('wobbly', effect);
+        actor.set_position(30, 40);
+        actor.emit('notify::allocation', null, 0);
+        effect.timerId.emit('new-frame', 16);
+        effect.destroy();
+      });
+      assert.equal(effect._destroyed, true);
+    });
   });
 
   describe('ResizeEffect', () => {
@@ -305,6 +383,50 @@ describe('WobblyEffect & ResizeEffect', () => {
       Main.overview.emit('showing');
       assert.equal(effect._destroyed, true);
       assert.equal(effect.moveEvent, null);
+    });
+
+    it('prevents sub-pixel 0*Infinity=NaN overflow, clamps resize deltas and pickup anchors, and supports actors without is_destroyed (HIGH-03, MED-04)', () => {
+      const settingsData = createSettingsData(new MockGioSettings());
+      const effect = new ResizeEffect({
+        settingsData,
+        op: Meta.GrabOp.RESIZING_E,
+      });
+      const actor = new MockActor({ width: 500, height: 400, x: 50, y: 50 });
+      actor.is_destroyed = undefined;
+      actor.add_effect_with_name('resize', effect);
+
+      // Sub-pixel dimensions (h*h*w underflows to 0) with xDelta=0 must never write NaN
+      const subPixelVertex = { tx: 0.5, ty: 0.5, x: 1e-120, y: 1e-120 };
+      effect.vfunc_deform_vertex(1e-120, 1e-120, subPixelVertex);
+      assert.ok(
+        Number.isFinite(subPixelVertex.x) && Number.isFinite(subPixelVertex.y)
+      );
+
+      // Extreme pointer delta must be clamped to [-1000, 1000] and invalidate the effect
+      const beforeInvalidate = effect.invalidatedCount;
+      global.set_pointer(-1e6, 1e6);
+      actor.emit('notify::allocation');
+      assert.equal(effect.xDelta, 1000);
+      assert.equal(effect.yDelta, -1000);
+      assert.equal(effect.invalidatedCount, beforeInvalidate + 1);
+
+      // Pickup anchor outside shrunken window bounds stays clamped and finite
+      effect.xPickedUp = 50000;
+      effect.yPickedUp = -50000;
+      const clampedV = { tx: 0.5, ty: 0.5, x: 50, y: 50 };
+      effect.vfunc_deform_vertex(100, 100, clampedV);
+      assert.ok(Number.isFinite(clampedV.x) && Number.isFinite(clampedV.y));
+      assert.ok(Math.abs(clampedV.x - 50) <= 1000);
+
+      // Non-finite xDeltaStop in decay loop must not produce NaN xDelta
+      effect.on_end_event(actor);
+      effect.xDeltaStop = Infinity;
+      effect.timerId.setProgress(1.0);
+      effect.timerId.emit('new-frame', 1000);
+      assert.equal(effect.xDelta, 0);
+
+      effect.destroy();
+      assert.equal(effect._destroyed, true);
     });
   });
 });

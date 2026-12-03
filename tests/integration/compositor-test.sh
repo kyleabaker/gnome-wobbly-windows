@@ -21,24 +21,32 @@ done
 
 glib-compile-schemas --strict "$ROOT_DIR/schemas/"
 
+ACTIVE_PIDS=()
+ACTIVE_TMPDIRS=()
+
+cleanup_all() {
+  local pid dir
+  for pid in "${ACTIVE_PIDS[@]}"; do
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  done
+  for dir in "${ACTIVE_TMPDIRS[@]}"; do
+    if [[ -n "$dir" && -d "$dir" ]]; then
+      rm -rf "$dir"
+    fi
+  done
+  ACTIVE_PIDS=()
+  ACTIVE_TMPDIRS=()
+}
+trap cleanup_all EXIT INT TERM
+
 run_compositor_pass() {
   local mode="$1"
-  local extra_flags=()
-  if [[ "$mode" == "wayland-only" ]]; then
-    extra_flags=(--no-x11)
-  fi
-
   local tmpdir
   tmpdir="$(mktemp -d)"
+  ACTIVE_TMPDIRS+=("$tmpdir")
   local sysbus_pid=""
-
-  cleanup() {
-    if [[ -n "$sysbus_pid" ]]; then
-      kill "$sysbus_pid" 2>/dev/null || true
-    fi
-    rm -rf "$tmpdir"
-  }
-  trap cleanup RETURN
 
   export XDG_RUNTIME_DIR="$tmpdir/runtime"
   export XDG_DATA_HOME="$tmpdir/data"
@@ -54,6 +62,7 @@ run_compositor_pass() {
   if [[ ! -S /run/dbus/system_bus_socket ]] || ! gdbus call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetId >/dev/null 2>&1; then
     dbus-daemon --session --address="unix:path=$tmpdir/sysbus" --fork --print-pid > "$tmpdir/sysbus.pid"
     sysbus_pid="$(cat "$tmpdir/sysbus.pid")"
+    ACTIVE_PIDS+=("$sysbus_pid")
     export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$tmpdir/sysbus"
   fi
 
@@ -85,7 +94,7 @@ run_compositor_pass() {
       gnome-shell --headless --virtual-monitor 1280x720 > "$COMPOSITOR_LOG" 2>&1 &
     fi
     SHELL_PID=$!
-    trap "kill $SHELL_PID 2>/dev/null || true; wait $SHELL_PID 2>/dev/null || true" EXIT
+    trap "kill $SHELL_PID 2>/dev/null || true; wait $SHELL_PID 2>/dev/null || true" EXIT INT TERM
 
     # Wait for org.gnome.Shell Extensions D-Bus service
     ready=0
@@ -269,6 +278,7 @@ run_compositor_pass() {
   fi
 
   echo "[compositor-test] Headless GNOME Shell ($mode) integration test PASSED"
+  cleanup_all
 }
 
 run_compositor_pass "wayland-only"

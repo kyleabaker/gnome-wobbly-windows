@@ -57,6 +57,7 @@ export class WobblyModel {
     );
     this.springs = [];
     this.movement = false;
+    this.resetOccurred = false;
     this.immobileObject = null;
 
     this.width =
@@ -344,6 +345,7 @@ export class WobblyModel {
         }
         this._initializeObjectPositions();
         this.movement = false;
+        this.resetOccurred = true;
         return;
       }
     }
@@ -356,6 +358,7 @@ export class WobblyModel {
    *
    * @param {number} deltaX
    * @param {number} deltaY
+   * @returns {boolean} True when the anchor position was updated.
    */
   move(deltaX, deltaY) {
     if (
@@ -364,9 +367,15 @@ export class WobblyModel {
       Number.isFinite(deltaY) &&
       (deltaX !== 0 || deltaY !== 0)
     ) {
-      this.immobileObject.x += deltaX;
-      this.immobileObject.y += deltaY;
-      this.movement = true;
+      const nextX = this.immobileObject.x + deltaX;
+      const nextY = this.immobileObject.y + deltaY;
+      if (Math.abs(nextX) <= 1e8 && Math.abs(nextY) <= 1e8) {
+        this.immobileObject.x = nextX;
+        this.immobileObject.y = nextY;
+        this.movement = true;
+        return true;
+      }
     }
+    return false;
   }
 }

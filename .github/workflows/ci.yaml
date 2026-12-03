@@ -39,6 +39,9 @@ jobs:
       - name: Run Tests
         run: npm test
 
+      - name: Run Property Fuzz Tests
+        run: npm run test:fuzz
+
       - name: Build Extension
         run: make -f tools/Makefile
 

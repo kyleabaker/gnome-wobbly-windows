@@ -232,5 +232,30 @@ describe('WobblyModel Physics & Edge-Case Resilience', () => {
         `Diverged object velocity (${obj.velocityX}, ${obj.velocityY})`
       );
     }
+    assert.equal(unstable.resetOccurred, true);
+  });
+
+  it('bounds cumulative move() coordinates to prevent Infinity overflow (HIGH-03)', () => {
+    const model = new WobblyModel({
+      friction: 3.5,
+      springK: 3.8,
+      mass: 70,
+      sizeX: 300,
+      sizeY: 300,
+    });
+    model.grab(0, 0);
+
+    assert.equal(model.move(5e7, -5e7), true);
+    assert.equal(model.immobileObject.x, 5e7);
+    assert.equal(model.immobileObject.y, -5e7);
+
+    // Next move would exceed 1e8 bound and must be rejected
+    assert.equal(model.move(6e7, 0), false);
+    assert.equal(model.immobileObject.x, 5e7);
+
+    // Overflowing finite deltas (1e308 + 1e308 = Infinity) must be rejected
+    assert.equal(model.move(1e308, 1e308), false);
+    assert.ok(Number.isFinite(model.immobileObject.x));
+    assert.ok(Number.isFinite(model.immobileObject.y));
   });
 });

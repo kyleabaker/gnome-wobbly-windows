@@ -302,17 +302,29 @@ export default class Prefs extends ExtensionPreferences {
    * Find widget by type
    *
    * @param {object} parent
-   * @param {object} type
+   * @param {Function} type
+   * @param {Set<object>} [visited]
+   * @param {number} [depth]
+   * @returns {object | null}
    */
-  findWidgetByType(parent, type) {
-    if (!parent || typeof parent[Symbol.iterator] !== 'function') {
+  findWidgetByType(parent, type, visited = new Set(), depth = 0) {
+    if (
+      !parent ||
+      typeof parent !== 'object' ||
+      typeof type !== 'function' ||
+      typeof parent[Symbol.iterator] !== 'function' ||
+      depth > 64 ||
+      visited.has(parent)
+    ) {
       return null;
     }
+    visited.add(parent);
 
-    for (const child of [...parent]) {
+    for (const child of parent) {
+      if (!child || typeof child !== 'object') continue;
       if (child instanceof type) return child;
 
-      const match = this.findWidgetByType(child, type);
+      const match = this.findWidgetByType(child, type, visited, depth + 1);
       if (match) return match;
     }
     return null;

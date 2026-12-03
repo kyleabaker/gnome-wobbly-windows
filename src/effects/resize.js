@@ -33,11 +33,13 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {
   detachEffectActor,
+  isActorDestroyed,
   logEffect,
   readEffectSettings,
   stopEffectTimeline,
 } from './common.js';
 
+const MAX_RESIZE_DELTA = 1000;
 const pow2 = (x) => x * x;
 
 /**
@@ -145,7 +147,7 @@ export class ResizeEffect extends Clutter.DeformEffect {
       return;
     }
 
-    if (actor.is_destroyed()) {
+    if (isActorDestroyed(actor)) {
       return;
     }
 
@@ -217,7 +219,7 @@ export class ResizeEffect extends Clutter.DeformEffect {
     if (this._destroyed) return;
 
     const targetActor = actor || this.get_actor() || this._actor;
-    if (!targetActor || targetActor.is_destroyed()) {
+    if (isActorDestroyed(targetActor)) {
       this.destroy();
       return;
     }
@@ -229,7 +231,10 @@ export class ResizeEffect extends Clutter.DeformEffect {
 
     this._stopTimer();
 
-    [this.xDeltaStop, this.yDeltaStop] = [this.xDelta * 1.5, this.yDelta * 1.5];
+    const nextXStop = this.xDelta * 1.5;
+    const nextYStop = this.yDelta * 1.5;
+    this.xDeltaStop = Number.isFinite(nextXStop) ? nextXStop : 0;
+    this.yDeltaStop = Number.isFinite(nextYStop) ? nextYStop : 0;
 
     this.timerId = new Clutter.Timeline({
       actor: targetActor,
@@ -258,7 +263,7 @@ export class ResizeEffect extends Clutter.DeformEffect {
     if (this._destroyed) return;
 
     const actor = this.get_actor();
-    if (!actor || actor.is_destroyed()) {
+    if (isActorDestroyed(actor)) {
       this.destroy();
       return;
     }
@@ -272,8 +277,10 @@ export class ResizeEffect extends Clutter.DeformEffect {
     const decay = (1 - progress) ** 3;
     const oscillation = progress * this.END_EFFECT_MULTIPLIER;
 
-    this.xDelta = Math.trunc(this.xDeltaStop * decay * Math.sin(oscillation));
-    this.yDelta = Math.trunc(this.yDeltaStop * decay * Math.sin(oscillation));
+    const nextX = this.xDeltaStop * decay * Math.sin(oscillation);
+    const nextY = this.yDeltaStop * decay * Math.sin(oscillation);
+    this.xDelta = Number.isFinite(nextX) ? Math.trunc(nextX) : 0;
+    this.yDelta = Number.isFinite(nextY) ? Math.trunc(nextY) : 0;
 
     this.invalidate();
   }
@@ -284,18 +291,25 @@ export class ResizeEffect extends Clutter.DeformEffect {
    * @param {Clutter.Actor} actor
    */
   on_move_event(actor) {
-    if (this._destroyed || !actor || actor.is_destroyed()) return;
+    if (this._destroyed || isActorDestroyed(actor)) return;
 
     const [xPointer, yPointer] = global.get_pointer() ?? [];
     if (!Number.isFinite(xPointer) || !Number.isFinite(yPointer)) {
       return;
     }
 
-    this.xDelta += (this.xOld - xPointer) * this.X_MULTIPLIER;
-    this.yDelta += (this.yOld - yPointer) * this.Y_MULTIPLIER;
+    const nextX = this.xDelta + (this.xOld - xPointer) * this.X_MULTIPLIER;
+    const nextY = this.yDelta + (this.yOld - yPointer) * this.Y_MULTIPLIER;
+    this.xDelta = Number.isFinite(nextX)
+      ? Math.min(Math.max(nextX, -MAX_RESIZE_DELTA), MAX_RESIZE_DELTA)
+      : 0;
+    this.yDelta = Number.isFinite(nextY)
+      ? Math.min(Math.max(nextY, -MAX_RESIZE_DELTA), MAX_RESIZE_DELTA)
+      : 0;
 
     this.xOld = xPointer;
     this.yOld = yPointer;
+    this.invalidate();
   }
 
   /**
@@ -310,6 +324,10 @@ export class ResizeEffect extends Clutter.DeformEffect {
       !v ||
       !Number.isFinite(w) ||
       !Number.isFinite(h) ||
+      w < 1 ||
+      h < 1 ||
+      !Number.isFinite(v.x) ||
+      !Number.isFinite(v.y) ||
       !Number.isFinite(this.xDelta) ||
       !Number.isFinite(this.yDelta)
     ) {
@@ -327,8 +345,10 @@ export class ResizeEffect extends Clutter.DeformEffect {
       this._lastXDelta = this.xDelta;
       this._lastYDelta = this.yDelta;
 
-      const invH2W = h > 0 && w > 0 ? 1 / (h * h * w) : 0;
-      const invW2H = w > 0 && h > 0 ? 1 / (w * w * h) : 0;
+      const denomHW = h * h * w;
+      const denomWH = w * w * h;
+      const invH2W = Number.isFinite(denomHW) && denomHW >= 1 ? 1 / denomHW : 0;
+      const invW2H = Number.isFinite(denomWH) && denomWH >= 1 ? 1 / denomWH : 0;
 
       this._dxFactor = this.xDelta * invH2W;
       this._dyFactor = this.yDelta * invW2H;
@@ -338,44 +358,60 @@ export class ResizeEffect extends Clutter.DeformEffect {
         (this.yDelta / this.CORNER_RESIZING_DIVIDER) * invW2H;
     }
 
+    const xPickedUp = Number.isFinite(this.xPickedUp)
+      ? Math.min(Math.max(this.xPickedUp, 0), w)
+      : 0;
+    const yPickedUp = Number.isFinite(this.yPickedUp)
+      ? Math.min(Math.max(this.yPickedUp, 0), h)
+      : 0;
+
     const op = this.operationType;
+    let nextX = v.x;
+    let nextY = v.y;
 
     switch (op) {
       case Meta.GrabOp.RESIZING_W:
-        v.x += (w - v.x) * pow2(v.y - this.yPickedUp) * this._dxFactor;
+        nextX = v.x + (w - v.x) * pow2(v.y - yPickedUp) * this._dxFactor;
         break;
 
       case Meta.GrabOp.RESIZING_E:
-        v.x += v.x * pow2(v.y - this.yPickedUp) * this._dxFactor;
+        nextX = v.x + v.x * pow2(v.y - yPickedUp) * this._dxFactor;
         break;
 
       case Meta.GrabOp.RESIZING_S:
-        v.y += v.y * pow2(v.x - this.xPickedUp) * this._dyFactor;
+        nextY = v.y + v.y * pow2(v.x - xPickedUp) * this._dyFactor;
         break;
 
       case Meta.GrabOp.RESIZING_N:
-        v.y += (h - v.y) * pow2(v.x - this.xPickedUp) * this._dyFactor;
+        nextY = v.y + (h - v.y) * pow2(v.x - xPickedUp) * this._dyFactor;
         break;
 
       case Meta.GrabOp.RESIZING_NW:
-        v.x += (w - v.x) * pow2(v.y) * this._dxCornerFactor;
-        v.y += (h - v.y) * pow2(v.x) * this._dyCornerFactor;
+        nextX = v.x + (w - v.x) * pow2(v.y) * this._dxCornerFactor;
+        nextY = v.y + (h - v.y) * pow2(v.x) * this._dyCornerFactor;
         break;
 
       case Meta.GrabOp.RESIZING_NE:
-        v.x += v.x * pow2(v.y) * this._dxCornerFactor;
-        v.y += (h - v.y) * pow2(w - v.x) * this._dyCornerFactor;
+        nextX = v.x + v.x * pow2(v.y) * this._dxCornerFactor;
+        nextY = v.y + (h - v.y) * pow2(w - v.x) * this._dyCornerFactor;
         break;
 
       case Meta.GrabOp.RESIZING_SE:
-        v.x += v.x * pow2(h - v.y) * this._dxCornerFactor;
-        v.y += v.y * pow2(w - v.x) * this._dyCornerFactor;
+        nextX = v.x + v.x * pow2(h - v.y) * this._dxCornerFactor;
+        nextY = v.y + v.y * pow2(w - v.x) * this._dyCornerFactor;
         break;
 
       case Meta.GrabOp.RESIZING_SW:
-        v.x += (w - v.x) * pow2(v.y - h) * this._dxCornerFactor;
-        v.y += v.y * pow2(v.x) * this._dyCornerFactor;
+        nextX = v.x + (w - v.x) * pow2(v.y - h) * this._dxCornerFactor;
+        nextY = v.y + v.y * pow2(v.x) * this._dyCornerFactor;
         break;
+    }
+
+    if (Number.isFinite(nextX)) {
+      v.x = nextX;
+    }
+    if (Number.isFinite(nextY)) {
+      v.y = nextY;
     }
   }
 }

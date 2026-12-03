@@ -81,8 +81,14 @@ export const BOOLEAN_SETTING_KEYS = Object.freeze([
  * @returns {number} Sanitized numeric value.
  */
 export function sanitizeNumericSetting(prop, value) {
-  const fallback = DEFAULT_SETTINGS[prop];
-  const range = SETTINGS_RANGES[prop];
+  const fallback =
+    Object.hasOwn(DEFAULT_SETTINGS, prop) &&
+    typeof DEFAULT_SETTINGS[prop] === 'number'
+      ? DEFAULT_SETTINGS[prop]
+      : 0;
+  const range = Object.hasOwn(SETTINGS_RANGES, prop)
+    ? SETTINGS_RANGES[prop]
+    : null;
   if (!Number.isFinite(value)) {
     return fallback;
   }

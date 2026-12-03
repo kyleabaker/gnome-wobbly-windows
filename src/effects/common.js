@@ -26,6 +26,18 @@
 import { DEFAULT_SETTINGS, sanitizeNumericSetting } from '../settings/data.js';
 
 /**
+ * Check whether an actor is missing or has been destroyed.
+ * Uses optional chaining because `is_destroyed()` exists on `Meta.WindowActor`
+ * but not on plain `Clutter.Actor` instances.
+ *
+ * @param {object | null | undefined} actor
+ * @returns {boolean}
+ */
+export function isActorDestroyed(actor) {
+  return !actor || Boolean(actor.is_destroyed?.());
+}
+
+/**
  * Log a formatted debug message when logging is enabled on the effect.
  *
  * @param {boolean} enabled
@@ -106,7 +118,7 @@ export function detachEffectActor(effect) {
   const actor = currentActor || effect._actor;
   effect._actor = null;
 
-  if (actor && !actor.is_destroyed()) {
+  if (!isActorDestroyed(actor)) {
     if (effect.moveEvent) {
       actor.disconnect(effect.moveEvent);
     }
