@@ -21,7 +21,7 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with gnome-shell extension GNOME Wobbly Windows.  If not, see
- * <http://www.gnu.org/licenses/>.
+ * <https://www.gnu.org/licenses/>.
  */
 'use strict';
 
@@ -36,10 +36,17 @@ import {
   isActorDestroyed,
   logEffect,
   readEffectSettings,
+  startEffectTimeline,
   stopEffectTimeline,
 } from './common.js';
 
 const MAX_RESIZE_DELTA = 1000;
+const END_RESIZE_TIMELINE_DURATION_MS = 1000;
+const END_EFFECT_FRICTION_SCALE = 10;
+const END_EFFECT_FRICTION_OFFSET = 10;
+const SPRING_MULTIPLIER_SCALE = 0.2;
+const CORNER_RESIZING_DIVIDER = 6;
+const END_DELTA_BOOST = 1.5;
 const pow2 = (x) => x * x;
 
 /**
@@ -69,10 +76,10 @@ export class ResizeEffect extends Clutter.DeformEffect {
     this._destroyed = false;
     this._actor = null;
 
-    this.operationType = params.op;
-    this.settingsData = params.settingsData;
+    this.operationType = params?.op;
 
-    this.CLUTTER_TIMELINE_END_RESIZE_EFFECT_DURATION = 1000;
+    this.CLUTTER_TIMELINE_END_RESIZE_EFFECT_DURATION =
+      END_RESIZE_TIMELINE_DURATION_MS;
 
     this.moveEvent = null;
     this.newFrameEvent = null;
@@ -91,11 +98,14 @@ export class ResizeEffect extends Clutter.DeformEffect {
     this.yDeltaStop = 0;
     this.timerId = null;
 
-    const settings = readEffectSettings(this.settingsData);
+    const settings = readEffectSettings(params?.settingsData);
 
-    this.END_EFFECT_MULTIPLIER = settings.friction * 10 + 10;
-    this.X_MULTIPLIER = this.Y_MULTIPLIER = (settings.springK * 2) / 10;
-    this.CORNER_RESIZING_DIVIDER = 6;
+    this.END_EFFECT_MULTIPLIER =
+      settings.friction * END_EFFECT_FRICTION_SCALE +
+      END_EFFECT_FRICTION_OFFSET;
+    this.X_MULTIPLIER = this.Y_MULTIPLIER =
+      settings.springK * SPRING_MULTIPLIER_SCALE;
+    this.CORNER_RESIZING_DIVIDER = CORNER_RESIZING_DIVIDER;
 
     this.X_TILES = settings.xTiles;
     this.Y_TILES = settings.yTiles;
@@ -135,7 +145,7 @@ export class ResizeEffect extends Clutter.DeformEffect {
   /**
    * Set the actor for the effect.
    *
-   * @param {Clutter.Actor | null} actor
+   * @param {Clutter.Actor | Meta.WindowActor | null} actor
    */
   vfunc_set_actor(actor) {
     super.vfunc_set_actor(actor);
@@ -183,9 +193,14 @@ export class ResizeEffect extends Clutter.DeformEffect {
   }
 
   /**
-   * Modify the paint volume for the effect.
+   * Report an unbounded paint volume while the deform effect is attached.
    *
-   * @param {Clutter.PaintVolume} pv
+   * Returning `false` instructs Mutter/Clutter not to clip redraw regions to
+   * the actor's undeformed allocation box, preventing visual tearing/trails
+   * when wobbly vertices extend outside the window frame.
+   *
+   * @param {Clutter.PaintVolume} _pv - Mutable paint volume queried by Clutter.
+   * @returns {boolean} Always `false` to opt out of clipped paint-volume culling.
    */
   // eslint-disable-next-line no-unused-vars
   vfunc_modify_paint_volume(_pv) {
@@ -213,7 +228,7 @@ export class ResizeEffect extends Clutter.DeformEffect {
   /**
    * End the effect and start the decay oscillation timeline.
    *
-   * @param {Clutter.Actor} actor
+   * @param {Clutter.Actor | Meta.WindowActor | null} actor
    */
   on_end_event(actor) {
     if (this._destroyed) return;
@@ -229,25 +244,17 @@ export class ResizeEffect extends Clutter.DeformEffect {
       this.moveEvent = null;
     }
 
-    this._stopTimer();
-
-    const nextXStop = this.xDelta * 1.5;
-    const nextYStop = this.yDelta * 1.5;
+    const nextXStop = this.xDelta * END_DELTA_BOOST;
+    const nextYStop = this.yDelta * END_DELTA_BOOST;
     this.xDeltaStop = Number.isFinite(nextXStop) ? nextXStop : 0;
     this.yDeltaStop = Number.isFinite(nextYStop) ? nextYStop : 0;
 
-    this.timerId = new Clutter.Timeline({
-      actor: targetActor,
-      duration: this.CLUTTER_TIMELINE_END_RESIZE_EFFECT_DURATION,
-    });
-
-    this.newFrameEvent = this.timerId.connect('new-frame', (t, m) =>
-      this.on_stop_effect_event(t, m)
+    startEffectTimeline(
+      this,
+      targetActor,
+      this.CLUTTER_TIMELINE_END_RESIZE_EFFECT_DURATION,
+      (t, m) => this.on_stop_effect_event(t, m)
     );
-    this.completedEvent = this.timerId.connect('completed', () =>
-      this.destroy()
-    );
-    this.timerId.start();
 
     this._log(`ResizeEffect end animation started (op=${this.operationType})`);
   }
@@ -288,7 +295,7 @@ export class ResizeEffect extends Clutter.DeformEffect {
   /**
    * Update deformation delta while the actor is being resized.
    *
-   * @param {Clutter.Actor} actor
+   * @param {Clutter.Actor | Meta.WindowActor} actor
    */
   on_move_event(actor) {
     if (this._destroyed || isActorDestroyed(actor)) return;

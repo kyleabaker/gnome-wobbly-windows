@@ -21,7 +21,7 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with gnome-shell extension gnome-wobbly-windows.  If not, see
- * <http://www.gnu.org/licenses/>.
+ * <https://www.gnu.org/licenses/>.
  */
 'use strict';
 
@@ -34,8 +34,91 @@ import {
   createSettingsData,
   DEFAULT_SETTINGS,
   reconcileSettings,
+  runBatchedSettingsWrite,
   SETTINGS_RANGES,
 } from './src/settings/data.js';
+
+/**
+ * Single source of truth for preferences UI controls, GSettings keys, and widget fields.
+ */
+export const PREFS_CONTROL_SPECS = Object.freeze([
+  Object.freeze({
+    type: 'slider',
+    groupIndex: 0,
+    label: 'Friction',
+    prop: 'FRICTION',
+    key: 'friction',
+    field: 'frictionSlider',
+  }),
+  Object.freeze({
+    type: 'slider',
+    groupIndex: 0,
+    label: 'Spring',
+    prop: 'SPRING_K',
+    key: 'spring-k',
+    field: 'springKSlider',
+  }),
+  Object.freeze({
+    type: 'slider',
+    groupIndex: 0,
+    label: 'Speedup Factor',
+    prop: 'SPEEDUP_FACTOR',
+    key: 'speedup-factor-divider',
+    field: 'speedupFactor',
+  }),
+  Object.freeze({
+    type: 'slider',
+    groupIndex: 0,
+    label: 'Mass',
+    prop: 'MASS',
+    key: 'mass',
+    field: 'massSlider',
+  }),
+  Object.freeze({
+    type: 'slider',
+    groupIndex: 1,
+    label: 'X Tiles',
+    prop: 'X_TILES',
+    key: 'x-tiles',
+    field: 'xTilesSlider',
+  }),
+  Object.freeze({
+    type: 'slider',
+    groupIndex: 1,
+    label: 'Y Tiles',
+    prop: 'Y_TILES',
+    key: 'y-tiles',
+    field: 'yTilesSlider',
+  }),
+  Object.freeze({
+    type: 'switch',
+    groupIndex: 1,
+    label: 'Maximize effect',
+    prop: 'MAXIMIZE_EFFECT',
+    key: 'maximize-effect',
+    field: 'maximizeEffectSwitch',
+  }),
+  Object.freeze({
+    type: 'switch',
+    groupIndex: 1,
+    label: 'Resize effect',
+    prop: 'RESIZE_EFFECT',
+    key: 'resize-effect',
+    field: 'resizeEffectSwitch',
+  }),
+  Object.freeze({
+    type: 'switch',
+    groupIndex: 2,
+    label: 'Enable Logging',
+    prop: 'ENABLE_LOGGING',
+    key: 'enable-logging',
+    field: 'enableLoggingSwitch',
+  }),
+]);
+
+const CONTROL_SPEC_BY_KEY = new Map(
+  PREFS_CONTROL_SPECS.map((spec) => [spec.key, spec])
+);
 
 /**
  * Preferences window
@@ -66,84 +149,21 @@ export default class Prefs extends ExtensionPreferences {
     page.set_title('GNOME Wobbly Windows');
 
     // Settings group 1: Friction, Spring, Speedup Factor, Mass
-    const group1 = Adw.PreferencesGroup.new();
     // Settings group 2: X Tiles, Y Tiles, Maximize effect, Resize effect
-    const group2 = Adw.PreferencesGroup.new();
     // Settings group 3: Enable Logging
-    const group3 = Adw.PreferencesGroup.new();
-
-    const controls = [
-      {
-        type: 'slider',
-        group: group1,
-        label: 'Friction',
-        prop: 'FRICTION',
-        field: 'frictionSlider',
-      },
-      {
-        type: 'slider',
-        group: group1,
-        label: 'Spring',
-        prop: 'SPRING_K',
-        field: 'springKSlider',
-      },
-      {
-        type: 'slider',
-        group: group1,
-        label: 'Speedup Factor',
-        prop: 'SPEEDUP_FACTOR',
-        field: 'speedupFactor',
-      },
-      {
-        type: 'slider',
-        group: group1,
-        label: 'Mass',
-        prop: 'MASS',
-        field: 'massSlider',
-      },
-      {
-        type: 'slider',
-        group: group2,
-        label: 'X Tiles',
-        prop: 'X_TILES',
-        field: 'xTilesSlider',
-      },
-      {
-        type: 'slider',
-        group: group2,
-        label: 'Y Tiles',
-        prop: 'Y_TILES',
-        field: 'yTilesSlider',
-      },
-      {
-        type: 'switch',
-        group: group2,
-        label: 'Maximize effect',
-        prop: 'MAXIMIZE_EFFECT',
-        field: 'maximizeEffectSwitch',
-      },
-      {
-        type: 'switch',
-        group: group2,
-        label: 'Resize effect',
-        prop: 'RESIZE_EFFECT',
-        field: 'resizeEffectSwitch',
-      },
-      {
-        type: 'switch',
-        group: group3,
-        label: 'Enable Logging',
-        prop: 'ENABLE_LOGGING',
-        field: 'enableLoggingSwitch',
-      },
+    const groups = [
+      Adw.PreferencesGroup.new(),
+      Adw.PreferencesGroup.new(),
+      Adw.PreferencesGroup.new(),
     ];
 
-    for (const ctrl of controls) {
+    for (const ctrl of PREFS_CONTROL_SPECS) {
       const accessor = settingsData[ctrl.prop];
+      const group = groups[ctrl.groupIndex];
       if (ctrl.type === 'slider') {
         const range = SETTINGS_RANGES[ctrl.prop];
         this[ctrl.field] = this.addSlider(
-          ctrl.group,
+          group,
           ctrl.label,
           accessor,
           range.min,
@@ -151,25 +171,42 @@ export default class Prefs extends ExtensionPreferences {
           range.digits
         );
       } else {
-        this[ctrl.field] = this.addBooleanSwitch(
-          ctrl.group,
-          ctrl.label,
-          accessor
-        );
+        this[ctrl.field] = this.addBooleanSwitch(group, ctrl.label, accessor);
       }
     }
 
-    page.add(group1);
-    page.add(group2);
-    page.add(group3);
+    for (const group of groups) {
+      page.add(group);
+    }
+
+    // Keep open preference widgets in sync with external gsettings/dconf updates
+    let settingsChangedId =
+      settings?.connect?.('changed', (_settings, key) => {
+        const ctrl = CONTROL_SPEC_BY_KEY.get(key);
+        if (!ctrl) return;
+        const widget = this[ctrl.field];
+        if (!widget) return;
+        const value = settingsData[ctrl.prop].get();
+        if (ctrl.type === 'slider') {
+          if (widget.get_value() !== value) {
+            widget.set_value(value);
+          }
+        } else if (widget.get_active() !== value) {
+          widget.set_active(value);
+        }
+      }) ?? null;
 
     // Reset button
-    this.addResetButton(window, settingsData, controls);
+    this.addResetButton(window, settingsData, PREFS_CONTROL_SPECS, settings);
 
     window.add(page);
 
     window.connect?.('close-request', () => {
-      for (const ctrl of controls) {
+      if (settingsChangedId) {
+        settings?.disconnect?.(settingsChangedId);
+        settingsChangedId = null;
+      }
+      for (const ctrl of PREFS_CONTROL_SPECS) {
         this[ctrl.field] = null;
       }
       return false;
@@ -181,41 +218,48 @@ export default class Prefs extends ExtensionPreferences {
    *
    * @param {Gtk.Window} window
    * @param {Object} settingsData
-   * @param {Array<Object>} [controls]
+   * @param {ReadonlyArray<Object>} [controls=PREFS_CONTROL_SPECS]
+   * @param {object | null} [settings=null]
+   * @returns {Gtk.Button}
    */
-  addResetButton(window, settingsData, controls = null) {
+  addResetButton(
+    window,
+    settingsData,
+    controls = PREFS_CONTROL_SPECS,
+    settings = null
+  ) {
     const button = new Gtk.Button({
       valign: Gtk.Align.CENTER,
       tooltip_text: 'Reset to Defaults',
     });
-    button.set_icon_name('edit-clear');
+    button.set_icon_name('edit-clear-symbolic');
 
-    const resetTargets = controls ?? [
-      { type: 'slider', prop: 'FRICTION', field: 'frictionSlider' },
-      { type: 'slider', prop: 'SPRING_K', field: 'springKSlider' },
-      { type: 'slider', prop: 'SPEEDUP_FACTOR', field: 'speedupFactor' },
-      { type: 'slider', prop: 'MASS', field: 'massSlider' },
-      { type: 'slider', prop: 'X_TILES', field: 'xTilesSlider' },
-      { type: 'slider', prop: 'Y_TILES', field: 'yTilesSlider' },
-      {
-        type: 'switch',
-        prop: 'MAXIMIZE_EFFECT',
-        field: 'maximizeEffectSwitch',
-      },
-      { type: 'switch', prop: 'RESIZE_EFFECT', field: 'resizeEffectSwitch' },
-      { type: 'switch', prop: 'ENABLE_LOGGING', field: 'enableLoggingSwitch' },
-    ];
+    const resetTargets = controls ?? PREFS_CONTROL_SPECS;
 
     button.connect('clicked', () => {
+      if (settings) {
+        runBatchedSettingsWrite(settings, (batchTarget) => {
+          const batchData = createSettingsData(batchTarget);
+          for (const ctrl of resetTargets) {
+            batchData[ctrl.prop].set(DEFAULT_SETTINGS[ctrl.prop]);
+          }
+        });
+      } else {
+        for (const ctrl of resetTargets) {
+          settingsData[ctrl.prop].set(DEFAULT_SETTINGS[ctrl.prop]);
+        }
+      }
+
       for (const ctrl of resetTargets) {
-        const accessor = settingsData[ctrl.prop];
-        accessor.set(DEFAULT_SETTINGS[ctrl.prop]);
         const widget = this[ctrl.field];
         if (!widget) continue;
+        const value = settingsData[ctrl.prop].get();
         if (ctrl.type === 'slider') {
-          widget.set_value(accessor.get());
-        } else {
-          widget.set_active(accessor.get());
+          if (widget.get_value() !== value) {
+            widget.set_value(value);
+          }
+        } else if (widget.get_active() !== value) {
+          widget.set_active(value);
         }
       }
     });
@@ -235,6 +279,7 @@ export default class Prefs extends ExtensionPreferences {
    * @param {number} lower
    * @param {number} upper
    * @param {number} decimalDigits
+   * @returns {Gtk.Scale}
    */
   addSlider(group, labelText, settingsData, lower, upper, decimalDigits) {
     const step = 10 ** -decimalDigits;
@@ -252,7 +297,7 @@ export default class Prefs extends ExtensionPreferences {
     });
     scale.set_draw_value(true);
     scale.set_value(settingsData.get());
-    scale.set_size_request(400, 15);
+    scale.set_size_request(240, -1);
 
     const factor = 10 ** decimalDigits;
     scale.connect('value-changed', (sw) => {
@@ -276,6 +321,7 @@ export default class Prefs extends ExtensionPreferences {
    * @param {Adw.PreferencesGroup} group
    * @param {string} labelText
    * @param {Object} settingsData
+   * @returns {Gtk.Switch}
    */
   addBooleanSwitch(group, labelText, settingsData) {
     const gtkSwitch = new Gtk.Switch({ hexpand: true, halign: Gtk.Align.END });
@@ -293,6 +339,7 @@ export default class Prefs extends ExtensionPreferences {
     const row = Adw.ActionRow.new();
     row.set_title(labelText);
     row.add_suffix(gtkSwitch);
+    row.set_activatable_widget?.(gtkSwitch);
     group.add(row);
 
     return gtkSwitch;

@@ -30,7 +30,7 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Check Code Formatting
-        run: npx prettier --check '**/*.{js,mjs,ts,xml,html,json,css,scss,yaml,yml,md}'
+        run: npm run format:check
 
       - name: Run Linter
         run: npm run lint
@@ -38,8 +38,11 @@ jobs:
       - name: Run Tests
         run: npm test
 
-      - name: Build Extension
-        run: make -f tools/Makefile
+      - name: Run Property Fuzz Tests
+        run: npm run test:fuzz
+
+      - name: Package Extension
+        run: make -f tools/Makefile package
 
       - name: Get UUID and Version
         id: meta

@@ -21,7 +21,7 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with gnome-shell extension gnome-wobbly-windows.  If not, see
- * <http://www.gnu.org/licenses/>.
+ * <https://www.gnu.org/licenses/>.
  */
 'use strict';
 
@@ -42,6 +42,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
 /**
  * Valid ranges and decimal precision for numeric settings.
+ * Note: `X_TILES` (`x-tiles`) and `Y_TILES` (`y-tiles`) are stored in GSettings
+ * as GVariant type `"d"` (double) rather than integer for `Gtk.Scale`
+ * compatibility and backward dconf compatibility; `digits: 0` enforces
+ * integer rounding on read and write.
  */
 export const SETTINGS_RANGES = Object.freeze({
   FRICTION: Object.freeze({ min: 1.0, max: 10.0, digits: 1 }),
@@ -106,6 +110,63 @@ export function sanitizeNumericSetting(prop, value) {
 }
 
 /**
+ * Execute multiple Gio.Settings mutations inside a single delayed transaction
+ * without leaving the caller's Gio.Settings instance stuck in `delay-apply`
+ * mode (GLib's `g_settings_delay()` is irreversible on a given instance).
+ *
+ * @param {object | null | undefined} settings - Gio.Settings instance.
+ * @param {(target: object) => void} writer - Callback receiving the write target.
+ */
+export function runBatchedSettingsWrite(settings, writer) {
+  if (!settings || typeof writer !== 'function') {
+    return;
+  }
+
+  if (settings.delay_apply) {
+    writer(settings);
+    return;
+  }
+
+  if (
+    typeof settings.constructor?.new_full === 'function' &&
+    settings.settings_schema &&
+    settings.backend
+  ) {
+    const batchTarget = settings.constructor.new_full(
+      settings.settings_schema,
+      settings.backend,
+      settings.path ?? null
+    );
+    batchTarget.delay();
+    try {
+      writer(batchTarget);
+      batchTarget.apply();
+    } catch (err) {
+      batchTarget.revert?.();
+      throw err;
+    }
+    return;
+  }
+
+  if (
+    typeof settings.delay === 'function' &&
+    typeof settings.apply === 'function'
+  ) {
+    settings.delay();
+    try {
+      writer(settings);
+      settings.apply();
+    } catch (err) {
+      settings.revert?.();
+      throw err;
+    }
+    return;
+  }
+
+  writer(settings);
+}
+
+/**
  * Reconcile persisted numeric settings in Gio.Settings so pre-existing
  * out-of-range or unrounded fractional values are healed on disk.
  *
@@ -115,7 +176,7 @@ export function sanitizeNumericSetting(prop, value) {
 export function reconcileSettings(settings) {
   if (!settings) return [];
 
-  const repaired = [];
+  const repairs = [];
   for (const [prop, key] of NUMERIC_SETTING_KEYS) {
     if (
       typeof settings.is_writable === 'function' &&
@@ -126,11 +187,19 @@ export function reconcileSettings(settings) {
     const raw = settings.get_double(key);
     const sanitized = sanitizeNumericSetting(prop, raw);
     if (!Number.isFinite(raw) || raw !== sanitized) {
-      settings.set_double(key, sanitized);
-      repaired.push(key);
+      repairs.push([key, sanitized]);
     }
   }
-  return repaired;
+
+  if (repairs.length > 0) {
+    runBatchedSettingsWrite(settings, (target) => {
+      for (const [key, value] of repairs) {
+        target.set_double(key, value);
+      }
+    });
+  }
+
+  return repairs.map(([key]) => key);
 }
 
 /**

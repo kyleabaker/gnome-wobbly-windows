@@ -63,7 +63,7 @@ endef
 # Targets
 # ---------------------------
 
-.PHONY: all check clean format lint test integration schemas build zip install
+.PHONY: all check clean format lint test integration schemas build package zip install
 
 all: zip
 
@@ -95,6 +95,7 @@ lint: check
 test: lint
 	@$(call log_info,Running tests...)
 	$(NPM) test
+	$(NPM) run test:fuzz
 
 # Run GJS and headless GNOME Shell compositor integration tests
 integration: schemas
@@ -108,8 +109,8 @@ schemas: check
 		$(GLIB_COMPILE_SCHEMAS) --strict "$(SCHEMAS_DIR)/"; \
 	fi
 
-# Prepare dist folder
-build: clean test schemas
+# Prepare dist folder (packaging only)
+build: clean schemas
 	@$(call log_info,Preparing dist folder...)
 	mkdir -p "$(DIST_DIR)"
 	@for path in $(DIST_FILES); do \
@@ -121,13 +122,16 @@ build: clean test schemas
 		fi \
 	done
 
-# Create zip package
-zip: build
+# Create zip package without re-running lint/test (used by CI after check steps)
+package: build
 	@$(call log_info,Creating zip package...)
 	$(read_valid_uuid)
 	zipname="$${uuid}.zip"
 	(cd "$(DIST_DIR)" && rm -f schemas/gschemas.compiled && $(ZIP) -r "./$${zipname}" . -x "*.compiled" >/dev/null)
 	$(call log_info,Packaged as: $(DIST_DIR)/$${zipname})
+
+# Full local verification and zip package
+zip: test package
 
 # Install and enable extension
 install: zip
@@ -138,4 +142,4 @@ install: zip
 	$(GNOME_EXTENSIONS) install --force "$$zip_path"
 	$(call log_info,Enabling GNOME extension...)
 	$(GNOME_EXTENSIONS) enable "$$uuid"
-	$(call log_info,Build and install complete. Please restart GNOME Shell (Alt+F2, r) or log out/in.)
+	$(call log_info,Build and install complete. Please log out and log back in to reload GNOME Shell.)

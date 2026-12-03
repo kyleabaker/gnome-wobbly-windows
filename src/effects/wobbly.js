@@ -21,7 +21,7 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with gnome-shell extension GNOME Wobbly Windows.  If not, see
- * <http://www.gnu.org/licenses/>.
+ * <https://www.gnu.org/licenses/>.
  */
 'use strict';
 
@@ -36,8 +36,15 @@ import {
   isActorDestroyed,
   logEffect,
   readEffectSettings,
+  startEffectTimeline,
   stopEffectTimeline,
 } from './common.js';
+
+/** Minimum mesh subdivisions per axis for maximize deformations. */
+const MAXIMIZED_MIN_TILES = 10;
+
+/** Maximum spring integration substeps executed per compositor frame. */
+const MAX_SUBSTEPS_PER_FRAME = 4;
 
 /**
  * Wobbly effect: wobbly windows effect for GNOME Shell. Based on the
@@ -70,8 +77,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
     this._actor = null;
     this._dirty = true;
 
-    this.operationType = params.op;
-    this.settingsData = params.settingsData;
+    this.operationType = params?.op;
 
     this.moveEvent = null;
     this.newFrameEvent = null;
@@ -100,13 +106,19 @@ export class WobblyEffect extends Clutter.DeformEffect {
     this.invHeight = 0;
     this.timeAccumulator = 0;
 
-    const settings = readEffectSettings(this.settingsData);
+    const settings = readEffectSettings(params?.settingsData);
     this.FRICTION = settings.friction;
     this.SPRING_K = settings.springK;
     this.SPEEDUP_FACTOR = settings.speedupFactor;
     this.MASS = settings.mass;
-    this.X_TILES = 'maximized' === this.operationType ? 10 : settings.xTiles;
-    this.Y_TILES = 'maximized' === this.operationType ? 10 : settings.yTiles;
+    this.X_TILES =
+      'maximized' === this.operationType
+        ? Math.max(MAXIMIZED_MIN_TILES, settings.xTiles)
+        : settings.xTiles;
+    this.Y_TILES =
+      'maximized' === this.operationType
+        ? Math.max(MAXIMIZED_MIN_TILES, settings.yTiles)
+        : settings.yTiles;
     this.ENABLE_LOGGING = settings.enableLogging;
 
     this.set_n_tiles(this.X_TILES, this.Y_TILES);
@@ -127,7 +139,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
   /**
    * Set the actor for the effect.
    *
-   * @param {Clutter.Actor | null} actor
+   * @param {Clutter.Actor | Meta.WindowActor | null} actor
    */
   vfunc_set_actor(actor) {
     super.vfunc_set_actor(actor);
@@ -239,19 +251,12 @@ export class WobblyEffect extends Clutter.DeformEffect {
         this.destroy()
       );
 
-      this.timerId = new Clutter.Timeline({
-        actor: actor,
-        duration: WobblyEffect.CLUTTER_TIMELINE_DURATION,
-      });
-
-      this.newFrameEvent = this.timerId.connect('new-frame', (timer, msec) =>
-        this.on_new_frame_event(timer, msec)
+      startEffectTimeline(
+        this,
+        actor,
+        WobblyEffect.CLUTTER_TIMELINE_DURATION,
+        (timer, msec) => this.on_new_frame_event(timer, msec)
       );
-
-      this.completedEvent = this.timerId.connect('completed', () =>
-        this.destroy()
-      );
-      this.timerId.start();
 
       this._log(
         `WobblyEffect started (op=${this.operationType}, size=${this.width}x${this.height}, tiles=${this.X_TILES}x${this.Y_TILES})`
@@ -260,9 +265,14 @@ export class WobblyEffect extends Clutter.DeformEffect {
   }
 
   /**
-   * Modify the paint volume for the effect.
+   * Report an unbounded paint volume while the deform effect is attached.
    *
-   * @param {Clutter.PaintVolume} pv
+   * Returning `false` instructs Mutter/Clutter not to clip redraw regions to
+   * the actor's undeformed allocation box, preventing visual tearing/trails
+   * when wobbly vertices extend outside the window frame.
+   *
+   * @param {Clutter.PaintVolume} _pv - Mutable paint volume queried by Clutter.
+   * @returns {boolean} Always `false` to opt out of clipped paint-volume culling.
    */
   // eslint-disable-next-line no-unused-vars
   vfunc_modify_paint_volume(_pv) {
@@ -298,7 +308,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
   /**
    * End the effect.
    *
-   * @param {Clutter.Actor} actor
+   * @param {Clutter.Actor | Meta.WindowActor | null} _actor
    */
   // eslint-disable-next-line no-unused-vars
   on_end_event(_actor) {
@@ -309,9 +319,9 @@ export class WobblyEffect extends Clutter.DeformEffect {
   /**
    * Move the effect.
    *
-   * @param {Clutter.Actor} actor
-   * @param {Clutter.ActorAllocation} allocation
-   * @param {number} flags
+   * @param {Clutter.Actor | Meta.WindowActor} actor
+   * @param {Clutter.ActorAllocation} _allocation
+   * @param {number} _flags
    */
   // eslint-disable-next-line no-unused-vars
   on_move_event(actor, _allocation, _flags) {
@@ -376,8 +386,8 @@ export class WobblyEffect extends Clutter.DeformEffect {
       const elapsed = Math.max(0, msec - this.msecOld);
       this.timeAccumulator += elapsed / this.SPEEDUP_FACTOR;
       numSteps = Math.floor(this.timeAccumulator);
-      if (numSteps > 4) {
-        numSteps = 4;
+      if (numSteps > MAX_SUBSTEPS_PER_FRAME) {
+        numSteps = MAX_SUBSTEPS_PER_FRAME;
         this.timeAccumulator = 0;
       } else {
         this.timeAccumulator -= numSteps;

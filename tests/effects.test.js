@@ -239,6 +239,28 @@ describe('WobblyEffect & ResizeEffect', () => {
       effect.destroy();
     });
 
+    it('accepts null constructor params, avoids retaining settingsData, and preserves >10 tiles on maximize (LOW-01, MED-03)', () => {
+      assert.doesNotThrow(() => new WobblyEffect(null));
+      assert.doesNotThrow(() => new ResizeEffect(null));
+
+      const highTileSettings = createSettingsData(
+        new MockGioSettings({ 'x-tiles': 16, 'y-tiles': 18 })
+      );
+      const maxEffect = new WobblyEffect({
+        settingsData: highTileSettings,
+        op: 'maximized',
+      });
+      assert.equal(maxEffect.X_TILES, 16);
+      assert.equal(maxEffect.Y_TILES, 18);
+      assert.equal('settingsData' in maxEffect, false);
+
+      const resizeEffect = new ResizeEffect({
+        settingsData: highTileSettings,
+        op: Meta.GrabOp.RESIZING_E,
+      });
+      assert.equal('settingsData' in resizeEffect, false);
+    });
+
     it('handles plain Clutter.Actor objects without is_destroyed() safely (MED-04)', () => {
       assert.equal(isActorDestroyed(null), true);
       assert.equal(isActorDestroyed({}), false);

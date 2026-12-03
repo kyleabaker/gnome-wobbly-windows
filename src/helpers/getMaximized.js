@@ -19,7 +19,7 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with gnome-shell extension gnome-wobbly-windows.  If not, see
- * <http://www.gnu.org/licenses/>.
+ * <https://www.gnu.org/licenses/>.
  */
 'use strict';
 

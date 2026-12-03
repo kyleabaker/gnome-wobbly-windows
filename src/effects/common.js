@@ -19,9 +19,11 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with gnome-shell extension GNOME Wobbly Windows.  If not, see
- * <http://www.gnu.org/licenses/>.
+ * <https://www.gnu.org/licenses/>.
  */
 'use strict';
+
+import Clutter from 'gi://Clutter';
 
 import { DEFAULT_SETTINGS, sanitizeNumericSetting } from '../settings/data.js';
 
@@ -84,6 +86,29 @@ export function readEffectSettings(settingsData) {
       settingsData?.ENABLE_LOGGING?.get?.() ?? DEFAULT_SETTINGS.ENABLE_LOGGING
     ),
   };
+}
+
+/**
+ * Start a Clutter.Timeline on an effect, stopping any previous timeline first
+ * and connecting `new-frame` and `completed` handlers.
+ *
+ * @param {object} effect
+ * @param {Clutter.Actor | Meta.WindowActor} actor
+ * @param {number} duration - Timeline duration in milliseconds.
+ * @param {(timer: Clutter.Timeline, msec: number) => void} onFrame
+ */
+export function startEffectTimeline(effect, actor, duration, onFrame) {
+  stopEffectTimeline(effect);
+
+  effect.timerId = new Clutter.Timeline({
+    actor,
+    duration,
+  });
+  effect.newFrameEvent = effect.timerId.connect('new-frame', onFrame);
+  effect.completedEvent = effect.timerId.connect('completed', () =>
+    effect.destroy()
+  );
+  effect.timerId.start();
 }
 
 /**

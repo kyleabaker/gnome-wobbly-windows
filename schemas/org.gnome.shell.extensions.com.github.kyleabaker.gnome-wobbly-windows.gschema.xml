@@ -8,54 +8,77 @@
       <range min="1.0" max="10.0" />
       <default>3.5</default>
       <summary>Friction</summary>
-      <description />
+      <description>
+        Viscous damping coefficient applied to spring grid velocities on each
+        physics substep.
+      </description>
     </key>
 
     <key type="d" name="spring-k">
       <range min="1.0" max="10.0" />
       <default>3.8</default>
       <summary>Spring k</summary>
-      <description />
+      <description>
+        Hookean spring stiffness controlling how strongly deformed window
+        vertices pull toward rest.
+      </description>
     </key>
 
     <key type="d" name="speedup-factor-divider">
       <range min="2.0" max="40.0" />
       <default>12.0</default>
       <summary>Speedup Factor</summary>
-      <description />
+      <description>
+        Milliseconds per physics integration substep (lower values run more
+        substeps per frame).
+      </description>
     </key>
 
     <key type="d" name="mass">
       <range min="20.0" max="80.0" />
       <default>70.0</default>
       <summary>Mass</summary>
-      <description />
+      <description>
+        Inverted responsiveness weight mapped to node mass (100 - mass); higher
+        values increase agility.
+      </description>
     </key>
 
     <key type="d" name="x-tiles">
       <range min="3.0" max="20.0" />
       <default>6.0</default>
       <summary>X Tiles</summary>
-      <description />
+      <description>
+        Horizontal Clutter.DeformEffect mesh subdivisions (stored as a rounded
+        integer double for Gtk.Scale and dconf backward compatibility).
+      </description>
     </key>
 
     <key type="d" name="y-tiles">
       <range min="3.0" max="20.0" />
       <default>6.0</default>
       <summary>Y Tiles</summary>
-      <description />
+      <description>
+        Vertical Clutter.DeformEffect mesh subdivisions (stored as a rounded
+        integer double for Gtk.Scale and dconf backward compatibility).
+      </description>
     </key>
 
     <key type="b" name="maximize-effect">
       <default>true</default>
       <summary>Maximize effect</summary>
-      <description />
+      <description>
+        Animate wobbly spring deformation when windows maximize or unmaximize.
+      </description>
     </key>
 
     <key type="b" name="resize-effect">
       <default>false</default>
       <summary>Resize effect</summary>
-      <description />
+      <description>
+        Enable elastic edge/corner deformation while interactively resizing
+        windows.
+      </description>
     </key>
 
     <key type="b" name="enable-logging">

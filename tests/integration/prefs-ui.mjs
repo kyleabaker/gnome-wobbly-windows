@@ -89,7 +89,7 @@ function findButtonByTooltip(parent, tooltipText, visited = new Set()) {
 }
 
 registerExtensionsResource();
-const { default: Prefs } = await import('../../prefs.js');
+const { default: Prefs, PREFS_CONTROL_SPECS } = await import('../../prefs.js');
 
 Adw.init();
 
@@ -137,7 +137,12 @@ try {
   prefWin = new Adw.PreferencesWindow();
   prefs.fillPreferencesWindow(prefWin);
 
-  // Verify reconcileSettings() healed persisted fractional values via real Prefs.fillPreferencesWindow
+  // Verify reconcileSettings() healed persisted fractional values without sticking delay_apply
+  assertEqual(
+    settings.delay_apply,
+    false,
+    'Caller Gio.Settings must remain non-delayed after reconcileSettings()'
+  );
   assertEqual(
     settings.get_double('x-tiles'),
     11,
@@ -172,6 +177,11 @@ try {
   assert(
     resetBtn !== null,
     'Reset to Defaults Gtk.Button must be packed in Adw.HeaderBar'
+  );
+  assertEqual(
+    resetBtn.get_icon_name(),
+    'edit-clear-symbolic',
+    'Reset button must use symbolic icon'
   );
 
   // Guard checks on real Prefs.findWidgetByType (HIGH-04)
@@ -209,8 +219,27 @@ try {
     'Real Gtk.Switch supports set_active(false)'
   );
 
+  // Verify external GSettings modification updates open widgets
+  settings.set_double('friction', 5.4);
+  assertEqual(
+    prefs.frictionSlider.get_value(),
+    5.4,
+    'Open Gtk.Scale syncs with external GSettings updates'
+  );
+  settings.set_boolean('resize-effect', true);
+  assertEqual(
+    prefs.resizeEffectSwitch.get_active(),
+    true,
+    'Open Gtk.Switch syncs with external GSettings updates'
+  );
+
   // Trigger real Reset button click handler from prefs.js
   resetBtn.emit('clicked');
+  assertEqual(
+    settings.delay_apply,
+    false,
+    'Caller Gio.Settings must remain non-delayed after batched Reset'
+  );
   assertEqual(
     settings.get_double('x-tiles'),
     DEFAULT_SETTINGS.X_TILES,
@@ -239,18 +268,12 @@ try {
 
   // Verify close-request clears all 9 widget fields on Prefs (MED-02)
   prefWin.emit('close-request');
-  for (const field of [
-    'frictionSlider',
-    'springKSlider',
-    'speedupFactor',
-    'massSlider',
-    'xTilesSlider',
-    'yTilesSlider',
-    'maximizeEffectSwitch',
-    'resizeEffectSwitch',
-    'enableLoggingSwitch',
-  ]) {
-    assertEqual(prefs[field], null, `close-request must clear prefs.${field}`);
+  for (const ctrl of PREFS_CONTROL_SPECS) {
+    assertEqual(
+      prefs[ctrl.field],
+      null,
+      `close-request must clear prefs.${ctrl.field}`
+    );
   }
 } finally {
   if (prefWin) {

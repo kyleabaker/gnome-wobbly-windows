@@ -33,6 +33,17 @@
 
 import { DEFAULT_SETTINGS } from '../settings/data.js';
 
+const GRID_SIZE = 4;
+const DEFAULT_INTENSITY = 0.8;
+const MAX_WINDOW_SIZE = 1e6;
+const MAX_PHYSICS_PARAM = 1000;
+const SPRING_K_SCALE = 0.5;
+const MAX_STEPS_PER_CALL = 100;
+const VELOCITY_EPSILON = 0.05;
+const FORCE_EPSILON = 0.5;
+const DIVERGENCE_LIMIT = 1e9;
+const MAX_ANCHOR_COORD = 1e8;
+
 /**
  * Wobbly model: creates a grid of objects and springs between them to simulate a wobbly window.
  *
@@ -47,9 +58,9 @@ export class WobblyModel {
    * @param {object} [config={}]
    */
   constructor(config = {}) {
-    this.GRID_WIDTH = 4;
-    this.GRID_HEIGHT = 4;
-    this.INTENSITY = 0.8;
+    this.GRID_WIDTH = GRID_SIZE;
+    this.GRID_HEIGHT = GRID_SIZE;
+    this.INTENSITY = DEFAULT_INTENSITY;
 
     const totalPoints = this.GRID_WIDTH * this.GRID_HEIGHT;
     this.objects = Array.from({ length: totalPoints }, () =>
@@ -62,21 +73,21 @@ export class WobblyModel {
 
     this.width =
       Number.isFinite(config?.sizeX) && config.sizeX >= 0
-        ? Math.min(config.sizeX, 1e6)
+        ? Math.min(config.sizeX, MAX_WINDOW_SIZE)
         : 0;
     this.height =
       Number.isFinite(config?.sizeY) && config.sizeY >= 0
-        ? Math.min(config.sizeY, 1e6)
+        ? Math.min(config.sizeY, MAX_WINDOW_SIZE)
         : 0;
     this.friction =
       Number.isFinite(config?.friction) && config.friction > 0
-        ? Math.min(config.friction, 1000)
+        ? Math.min(config.friction, MAX_PHYSICS_PARAM)
         : DEFAULT_SETTINGS.FRICTION;
     const rawSpringK =
       Number.isFinite(config?.springK) && config.springK > 0
-        ? Math.min(config.springK, 1000)
+        ? Math.min(config.springK, MAX_PHYSICS_PARAM)
         : DEFAULT_SETTINGS.SPRING_K;
-    this.springK = rawSpringK * 0.5;
+    this.springK = rawSpringK * SPRING_K_SCALE;
 
     const clampedMass = Number.isFinite(config?.mass)
       ? Math.min(Math.max(config.mass, 1), 99)
@@ -100,6 +111,8 @@ export class WobblyModel {
 
   /**
    * Create a new object.
+   *
+   * @returns {object}
    */
   _createObject() {
     return {
@@ -180,6 +193,7 @@ export class WobblyModel {
    *
    * @param {number} x
    * @param {number} y
+   * @returns {object | null}
    */
   nearestObject(x, y) {
     if (!this.objects) return null;
@@ -218,6 +232,24 @@ export class WobblyModel {
   }
 
   /**
+   * Apply an initial velocity impulse to neighbors connected to anchored
+   * (immobile) grid objects and advance the simulation by one substep.
+   */
+  _applyImmobileImpulse() {
+    for (const spring of this.springs) {
+      if (spring.a.immobile) {
+        spring.b.velocityX -= spring.offsetX * this.INTENSITY;
+        spring.b.velocityY -= spring.offsetY * this.INTENSITY;
+      } else if (spring.b.immobile) {
+        spring.a.velocityX -= spring.offsetX * this.INTENSITY;
+        spring.a.velocityY -= spring.offsetY * this.INTENSITY;
+      }
+    }
+
+    this.step(1);
+  }
+
+  /**
    * Maximize the window.
    */
   maximize() {
@@ -233,18 +265,7 @@ export class WobblyModel {
       if (obj) obj.immobile = true;
     }
 
-    // Apply initial outward impulse from anchored corners
-    for (const spring of this.springs) {
-      if (spring.a.immobile) {
-        spring.b.velocityX -= spring.offsetX * this.INTENSITY;
-        spring.b.velocityY -= spring.offsetY * this.INTENSITY;
-      } else if (spring.b.immobile) {
-        spring.a.velocityX -= spring.offsetX * this.INTENSITY;
-        spring.a.velocityY -= spring.offsetY * this.INTENSITY;
-      }
-    }
-
-    this.step(1);
+    this._applyImmobileImpulse();
   }
 
   /**
@@ -257,18 +278,7 @@ export class WobblyModel {
     this.immobileObject = this.nearestObject(this.width / 2, this.height / 2);
     if (this.immobileObject) this.immobileObject.immobile = true;
 
-    // Apply initial impulse from center anchor
-    for (const spring of this.springs) {
-      if (spring.a === this.immobileObject) {
-        spring.b.velocityX -= spring.offsetX * this.INTENSITY;
-        spring.b.velocityY -= spring.offsetY * this.INTENSITY;
-      } else if (spring.b === this.immobileObject) {
-        spring.a.velocityX -= spring.offsetX * this.INTENSITY;
-        spring.a.velocityY -= spring.offsetY * this.INTENSITY;
-      }
-    }
-
-    this.step(1);
+    this._applyImmobileImpulse();
   }
 
   /**
@@ -284,7 +294,7 @@ export class WobblyModel {
 
     let movementStep = false;
     const count = Number.isFinite(steps)
-      ? Math.min(Math.max(1, Math.floor(steps)), 100)
+      ? Math.min(Math.max(1, Math.floor(steps)), MAX_STEPS_PER_CALL)
       : 1;
 
     // Apply forces across substeps
@@ -318,15 +328,15 @@ export class WobblyModel {
             !Number.isFinite(object.y) ||
             !Number.isFinite(object.velocityX) ||
             !Number.isFinite(object.velocityY) ||
-            Math.abs(object.x) > 1e9 ||
-            Math.abs(object.y) > 1e9
+            Math.abs(object.x) > DIVERGENCE_LIMIT ||
+            Math.abs(object.y) > DIVERGENCE_LIMIT
           ) {
             diverged = true;
           } else if (
-            Math.abs(object.velocityX) > 0.05 ||
-            Math.abs(object.velocityY) > 0.05 ||
-            Math.abs(object.forceX) > 0.5 ||
-            Math.abs(object.forceY) > 0.5
+            Math.abs(object.velocityX) > VELOCITY_EPSILON ||
+            Math.abs(object.velocityY) > VELOCITY_EPSILON ||
+            Math.abs(object.forceX) > FORCE_EPSILON ||
+            Math.abs(object.forceY) > FORCE_EPSILON
           ) {
             movementStep = true;
           }
@@ -369,7 +379,10 @@ export class WobblyModel {
     ) {
       const nextX = this.immobileObject.x + deltaX;
       const nextY = this.immobileObject.y + deltaY;
-      if (Math.abs(nextX) <= 1e8 && Math.abs(nextY) <= 1e8) {
+      if (
+        Math.abs(nextX) <= MAX_ANCHOR_COORD &&
+        Math.abs(nextY) <= MAX_ANCHOR_COORD
+      ) {
         this.immobileObject.x = nextX;
         this.immobileObject.y = nextY;
         this.movement = true;

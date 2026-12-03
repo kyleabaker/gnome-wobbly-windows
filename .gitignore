@@ -18,7 +18,6 @@ dist/
 # === GNOME Shell extension runtime ===
 metadata.json~
 schemas/gschemas.compiled
-~/.local/share/gnome-shell/extensions/*
 
 # === Logs and crash dumps ===
 *.log
