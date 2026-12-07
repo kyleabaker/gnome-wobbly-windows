@@ -1,9 +1,10 @@
 /*
  * Real Adw + GTK4 Preferences UI integration check running against a live display.
  * Loads GNOME Shell's ExtensionPreferences resource, imports the real Prefs class
- * from prefs.js, and verifies fillPreferencesWindow, slider rounding, Reset button
- * behavior, findWidgetByType guards, and close-request cleanup with real Adw/GTK4
- * widgets and Gio.Settings.
+ * from prefs.js, and verifies fillPreferencesWindow, slider rounding, Diagnostics
+ * group (Enable Logging SwitchRow + Restore Default Configuration ActionRow),
+ * Reset button behavior, and close-request cleanup with real Adw/GTK4 widgets and
+ * Gio.Settings.
  */
 'use strict';
 
@@ -67,25 +68,24 @@ function registerExtensionsResource() {
   resource._register();
 }
 
-function findButtonByTooltip(parent, tooltipText, visited = new Set()) {
+function collectWidgets(parent, predicate, results = [], visited = new Set()) {
   if (
     !parent ||
     typeof parent !== 'object' ||
     typeof parent[Symbol.iterator] !== 'function' ||
     visited.has(parent)
   ) {
-    return null;
+    return results;
   }
   visited.add(parent);
   for (const child of parent) {
     if (!child || typeof child !== 'object') continue;
-    if (child instanceof Gtk.Button && child.tooltip_text === tooltipText) {
-      return child;
+    if (predicate(child)) {
+      results.push(child);
     }
-    const match = findButtonByTooltip(child, tooltipText, visited);
-    if (match) return match;
+    collectWidgets(child, predicate, results, visited);
   }
-  return null;
+  return results;
 }
 
 registerExtensionsResource();
@@ -164,36 +164,111 @@ try {
     'Initial Enable Logging switch reflects keyfile setting'
   );
 
-  // Verify real Adw.HeaderBar discovery and Reset button packing
-  const headerBar = prefs.findWidgetByType(
+  // Verify Diagnostics group is last on the preferences page and contains logging + reset rows
+  const pages = collectWidgets(
     prefWin.get_content(),
-    Adw.HeaderBar
-  );
-  assert(
-    headerBar !== null,
-    'Adw.HeaderBar must be discoverable inside Adw.PreferencesWindow'
-  );
-  const resetBtn = findButtonByTooltip(headerBar, 'Reset to Defaults');
-  assert(
-    resetBtn !== null,
-    'Reset to Defaults Gtk.Button must be packed in Adw.HeaderBar'
+    (w) =>
+      w instanceof Adw.PreferencesPage &&
+      w.get_title() === 'GNOME Wobbly Windows'
   );
   assertEqual(
-    resetBtn.get_icon_name(),
-    'edit-clear-symbolic',
-    'Reset button must use symbolic icon'
+    pages.length,
+    1,
+    'Expected 1 GNOME Wobbly Windows PreferencesPage'
+  );
+  const groups = collectWidgets(
+    pages[0],
+    (w) => w instanceof Adw.PreferencesGroup
+  );
+  assertEqual(groups.length, 3, 'Expected 3 PreferencesGroups on page');
+  const diagnosticsGroup = groups[groups.length - 1];
+  assertEqual(
+    diagnosticsGroup.get_title(),
+    'Diagnostics',
+    'Last PreferencesGroup must be titled Diagnostics'
   );
 
-  // Guard checks on real Prefs.findWidgetByType (HIGH-04)
-  assertEqual(
-    prefs.findWidgetByType('a', Adw.HeaderBar),
-    null,
-    'findWidgetByType must ignore primitive string iterables'
+  const diagnosticsRows = collectWidgets(
+    diagnosticsGroup,
+    (w) => w instanceof Adw.ActionRow
   );
   assertEqual(
-    prefs.findWidgetByType(prefWin.get_content(), null),
-    null,
-    'findWidgetByType must ignore non-function type'
+    diagnosticsRows.length,
+    2,
+    'Diagnostics group must contain 2 rows'
+  );
+  const [loggingRow, resetRow] = diagnosticsRows;
+  assert(
+    loggingRow instanceof Adw.SwitchRow,
+    'First Diagnostics row must be an Adw.SwitchRow'
+  );
+  assertEqual(
+    loggingRow,
+    prefs.enableLoggingSwitch,
+    'prefs.enableLoggingSwitch must reference the Enable Logging Adw.SwitchRow'
+  );
+  assertEqual(
+    loggingRow.get_title(),
+    'Enable Logging',
+    'Logging row title must match'
+  );
+  assertEqual(
+    loggingRow.get_subtitle(),
+    'Write verbose debug logs to the GNOME Shell journal.',
+    'Logging row subtitle must match'
+  );
+
+  assert(
+    !(resetRow instanceof Adw.SwitchRow),
+    'Second Diagnostics row must be a plain Adw.ActionRow'
+  );
+  assertEqual(
+    resetRow.get_title(),
+    'Restore Default Configuration',
+    'Reset row title must match'
+  );
+  assertEqual(
+    resetRow.get_subtitle(),
+    'Reset all effect and logging preferences to their defaults.',
+    'Reset row subtitle must match'
+  );
+  const resetBtn = resetRow.get_activatable_widget();
+  assert(
+    resetBtn instanceof Gtk.Button,
+    'Reset row activatable widget must be a Gtk.Button'
+  );
+  assertEqual(
+    resetBtn.get_label(),
+    'Reset to Defaults',
+    'Reset button label must match'
+  );
+  assertEqual(
+    resetBtn.get_valign(),
+    Gtk.Align.CENTER,
+    'Reset button must be vertically centered'
+  );
+  assert(
+    resetBtn.has_css_class('destructive-action'),
+    'Reset button must have destructive-action CSS class'
+  );
+
+  // Confirm reset button is no longer packed in Adw.HeaderBar
+  const headerResetButtons = collectWidgets(
+    prefWin.get_content(),
+    (w) => w instanceof Adw.HeaderBar
+  ).flatMap((hb) =>
+    collectWidgets(
+      hb,
+      (w) =>
+        w instanceof Gtk.Button &&
+        (w.tooltip_text === 'Reset to Defaults' ||
+          w.get_label() === 'Reset to Defaults')
+    )
+  );
+  assertEqual(
+    headerResetButtons.length,
+    0,
+    'Adw.HeaderBar must not contain a Reset to Defaults button'
   );
 
   // Simulate fractional GTK4 Scale adjustment and verify rounded setting persistence
@@ -211,12 +286,18 @@ try {
     'Real Gtk.Scale rounds friction to 1 decimal place'
   );
 
-  // Verify real Gtk.Switch toggle
+  // Verify real Adw.SwitchRow bidirectional Gio.Settings binding
   prefs.enableLoggingSwitch.set_active(false);
   assertEqual(
-    prefs.enableLoggingSwitch.get_active(),
+    settings.get_boolean('enable-logging'),
     false,
-    'Real Gtk.Switch supports set_active(false)'
+    'Toggling Adw.SwitchRow updates GSettings enable-logging to false'
+  );
+  settings.set_boolean('enable-logging', true);
+  assertEqual(
+    prefs.enableLoggingSwitch.get_active(),
+    true,
+    'External GSettings update syncs bound Adw.SwitchRow to true'
   );
 
   // Verify external GSettings modification updates open widgets
@@ -240,6 +321,13 @@ try {
     false,
     'Caller Gio.Settings must remain non-delayed after batched Reset'
   );
+  for (const { key } of PREFS_CONTROL_SPECS) {
+    assertEqual(
+      settings.get_user_value(key),
+      null,
+      `Reset must unset user value for ${key}`
+    );
+  }
   assertEqual(
     settings.get_double('x-tiles'),
     DEFAULT_SETTINGS.X_TILES,
@@ -266,8 +354,14 @@ try {
     'Reset Enable Logging switch'
   );
 
-  // Verify close-request clears all 9 widget fields on Prefs (MED-02)
+  // Verify close-request clears all 9 widget fields on Prefs and unbinds loggingRow
   prefWin.emit('close-request');
+  settings.set_boolean('enable-logging', true);
+  assertEqual(
+    loggingRow.get_active(),
+    DEFAULT_SETTINGS.ENABLE_LOGGING,
+    'close-request must unbind Enable Logging Adw.SwitchRow'
+  );
   for (const ctrl of PREFS_CONTROL_SPECS) {
     assertEqual(
       prefs[ctrl.field],

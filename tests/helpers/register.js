@@ -13,6 +13,7 @@ const VIRTUAL_MODULES = {
   'gi://GObject': `import { GObject } from ${JSON.stringify(mocksUrl)}; export default GObject;`,
   'gi://Meta': `import { Meta } from ${JSON.stringify(mocksUrl)}; export default Meta;`,
   'gi://Adw': `import { Adw } from ${JSON.stringify(mocksUrl)}; export default Adw;`,
+  'gi://Gio': `import { Gio } from ${JSON.stringify(mocksUrl)}; export default Gio;`,
   'gi://Gtk': `import { Gtk } from ${JSON.stringify(mocksUrl)}; export default Gtk;`,
   'resource:///org/gnome/shell/ui/main.js': `import { Main } from ${JSON.stringify(mocksUrl)}; export const overview = Main.overview; export const layoutManager = Main.layoutManager; export default Main;`,
   'resource:///org/gnome/shell/extensions/extension.js': `export { Extension } from ${JSON.stringify(mocksUrl)};`,
