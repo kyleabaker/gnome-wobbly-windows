@@ -1,6 +1,6 @@
 {
   "name": "gnome-wobbly-windows",
-  "version": "1.0.0",
+  "version": "1.0.4",
   "description": "Wobbly windows effect for GNOME Shell. Mimics the Compiz plugin engine to render the Wobbly Windows feature.",
   "main": "extension.js",
   "type": "module",
