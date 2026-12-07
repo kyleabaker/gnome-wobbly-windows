@@ -1,11 +1,11 @@
-# GNOME Wobbly Windows effect for GNOME Shell
+# Wobbly Windows effect for GNOME Shell
 
 [![Build and Release Extension](https://github.com/kyleabaker/gnome-wobbly-windows/actions/workflows/release.yaml/badge.svg)](https://github.com/kyleabaker/gnome-wobbly-windows/actions)
 ![CI Status](https://github.com/kyleabaker/gnome-wobbly-windows/actions/workflows/ci.yaml/badge.svg)
 [![Latest Release](https://img.shields.io/github/v/release/kyleabaker/gnome-wobbly-windows)](https://github.com/kyleabaker/gnome-wobbly-windows/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-GNOME Wobbly Windows effect for GNOME Shell (`49`, `50`, and `51`). This extension mimics the original Compiz plugin engine to render the Wobbly Windows feature.
+Wobbly Windows effect for GNOME Shell (`49`, `50`, and `51`). This extension mimics the original Compiz plugin engine to render the Wobbly Windows feature.
 
 This implementation introduces optimizations and bugfixes to the original implementation by [Mauro Pepe](https://github.com/hermes83/compiz-windows-effect).
 
