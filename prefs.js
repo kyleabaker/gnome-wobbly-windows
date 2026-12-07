@@ -26,17 +26,19 @@
 'use strict';
 
 import Adw from 'gi://Adw';
+import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {
   createSettingsData,
-  DEFAULT_SETTINGS,
   reconcileSettings,
   runBatchedSettingsWrite,
   SETTINGS_RANGES,
 } from './src/settings/data.js';
+
+const ENABLE_LOGGING_KEY = 'enable-logging';
 
 /**
  * Single source of truth for preferences UI controls, GSettings keys, and widget fields.
@@ -111,7 +113,7 @@ export const PREFS_CONTROL_SPECS = Object.freeze([
     groupIndex: 2,
     label: 'Enable Logging',
     prop: 'ENABLE_LOGGING',
-    key: 'enable-logging',
+    key: ENABLE_LOGGING_KEY,
     field: 'enableLoggingSwitch',
   }),
 ]);
@@ -150,14 +152,12 @@ export default class Prefs extends ExtensionPreferences {
 
     // Settings group 1: Friction, Spring, Speedup Factor, Mass
     // Settings group 2: X Tiles, Y Tiles, Maximize effect, Resize effect
-    // Settings group 3: Enable Logging
-    const groups = [
-      Adw.PreferencesGroup.new(),
-      Adw.PreferencesGroup.new(),
-      Adw.PreferencesGroup.new(),
-    ];
+    const groups = [Adw.PreferencesGroup.new(), Adw.PreferencesGroup.new()];
 
     for (const ctrl of PREFS_CONTROL_SPECS) {
+      if (ctrl.key === ENABLE_LOGGING_KEY) {
+        continue;
+      }
       const accessor = settingsData[ctrl.prop];
       const group = groups[ctrl.groupIndex];
       if (ctrl.type === 'slider') {
@@ -179,9 +179,64 @@ export default class Prefs extends ExtensionPreferences {
       page.add(group);
     }
 
+    const diagnosticsGroup = new Adw.PreferencesGroup({
+      title: 'Diagnostics',
+    });
+
+    const loggingRow = new Adw.SwitchRow({
+      title: 'Enable Logging',
+      subtitle: 'Write verbose debug logs to the GNOME Shell journal.',
+    });
+    settings.bind(
+      ENABLE_LOGGING_KEY,
+      loggingRow,
+      'active',
+      Gio.SettingsBindFlags.DEFAULT
+    );
+    this.enableLoggingSwitch = loggingRow;
+    diagnosticsGroup.add(loggingRow);
+
+    const resetButton = new Gtk.Button({
+      label: 'Reset to Defaults',
+      valign: Gtk.Align.CENTER,
+    });
+    resetButton.add_css_class('destructive-action');
+    resetButton.connect('clicked', () => {
+      runBatchedSettingsWrite(settings, (batchTarget) => {
+        for (const { key } of PREFS_CONTROL_SPECS) {
+          batchTarget.reset(key);
+        }
+      });
+
+      for (const ctrl of PREFS_CONTROL_SPECS) {
+        if (ctrl.key === ENABLE_LOGGING_KEY) continue;
+        const widget = this[ctrl.field];
+        if (!widget) continue;
+        const value = settingsData[ctrl.prop].get();
+        if (ctrl.type === 'slider') {
+          if (widget.get_value() !== value) {
+            widget.set_value(value);
+          }
+        } else if (widget.get_active() !== value) {
+          widget.set_active(value);
+        }
+      }
+    });
+
+    const resetRow = new Adw.ActionRow({
+      title: 'Restore Default Configuration',
+      subtitle: 'Reset all effect and logging preferences to their defaults.',
+    });
+    resetRow.add_suffix(resetButton);
+    resetRow.set_activatable_widget(resetButton);
+    diagnosticsGroup.add(resetRow);
+
+    page.add(diagnosticsGroup);
+
     // Keep open preference widgets in sync with external gsettings/dconf updates
     let settingsChangedId =
       settings?.connect?.('changed', (_settings, key) => {
+        if (key === ENABLE_LOGGING_KEY) return;
         const ctrl = CONTROL_SPEC_BY_KEY.get(key);
         if (!ctrl) return;
         const widget = this[ctrl.field];
@@ -196,9 +251,6 @@ export default class Prefs extends ExtensionPreferences {
         }
       }) ?? null;
 
-    // Reset button
-    this.addResetButton(window, settingsData, PREFS_CONTROL_SPECS, settings);
-
     window.add(page);
 
     window.connect?.('close-request', () => {
@@ -206,68 +258,12 @@ export default class Prefs extends ExtensionPreferences {
         settings?.disconnect?.(settingsChangedId);
         settingsChangedId = null;
       }
+      Gio.Settings.unbind(loggingRow, 'active');
       for (const ctrl of PREFS_CONTROL_SPECS) {
         this[ctrl.field] = null;
       }
       return false;
     });
-  }
-
-  /**
-   * Add reset button
-   *
-   * @param {Gtk.Window} window
-   * @param {Object} settingsData
-   * @param {ReadonlyArray<Object>} [controls=PREFS_CONTROL_SPECS]
-   * @param {object | null} [settings=null]
-   * @returns {Gtk.Button}
-   */
-  addResetButton(
-    window,
-    settingsData,
-    controls = PREFS_CONTROL_SPECS,
-    settings = null
-  ) {
-    const button = new Gtk.Button({
-      valign: Gtk.Align.CENTER,
-      tooltip_text: 'Reset to Defaults',
-    });
-    button.set_icon_name('edit-clear-symbolic');
-
-    const resetTargets = controls ?? PREFS_CONTROL_SPECS;
-
-    button.connect('clicked', () => {
-      if (settings) {
-        runBatchedSettingsWrite(settings, (batchTarget) => {
-          const batchData = createSettingsData(batchTarget);
-          for (const ctrl of resetTargets) {
-            batchData[ctrl.prop].set(DEFAULT_SETTINGS[ctrl.prop]);
-          }
-        });
-      } else {
-        for (const ctrl of resetTargets) {
-          settingsData[ctrl.prop].set(DEFAULT_SETTINGS[ctrl.prop]);
-        }
-      }
-
-      for (const ctrl of resetTargets) {
-        const widget = this[ctrl.field];
-        if (!widget) continue;
-        const value = settingsData[ctrl.prop].get();
-        if (ctrl.type === 'slider') {
-          if (widget.get_value() !== value) {
-            widget.set_value(value);
-          }
-        } else if (widget.get_active() !== value) {
-          widget.set_active(value);
-        }
-      }
-    });
-
-    const header = this.findWidgetByType(window.get_content(), Adw.HeaderBar);
-    if (header) header.pack_start(button);
-
-    return button;
   }
 
   /**
@@ -343,37 +339,5 @@ export default class Prefs extends ExtensionPreferences {
     group.add(row);
 
     return gtkSwitch;
-  }
-
-  /**
-   * Find widget by type
-   *
-   * @param {object} parent
-   * @param {Function} type
-   * @param {Set<object>} [visited]
-   * @param {number} [depth]
-   * @returns {object | null}
-   */
-  findWidgetByType(parent, type, visited = new Set(), depth = 0) {
-    if (
-      !parent ||
-      typeof parent !== 'object' ||
-      typeof type !== 'function' ||
-      typeof parent[Symbol.iterator] !== 'function' ||
-      depth > 64 ||
-      visited.has(parent)
-    ) {
-      return null;
-    }
-    visited.add(parent);
-
-    for (const child of parent) {
-      if (!child || typeof child !== 'object') continue;
-      if (child instanceof type) return child;
-
-      const match = this.findWidgetByType(child, type, visited, depth + 1);
-      if (match) return match;
-    }
-    return null;
   }
 }

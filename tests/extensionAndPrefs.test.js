@@ -445,19 +445,59 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       assert.equal(Object.isFrozen(PREFS_CONTROL_SPECS), true);
       assert.equal(PREFS_CONTROL_SPECS.length, 9);
 
-      // Verify switch rows set activatableWidget for keyboard/row-click a11y (LOW-02)
-      const switchRows = [];
-      const collectRows = (node) => {
+      // Verify activatable rows (2 effect switches + Restore Default Configuration) and Diagnostics group
+      const activatableRows = [];
+      const groups = [];
+      const collectWidgets = (node) => {
         if (!node || typeof node[Symbol.iterator] !== 'function') return;
         for (const child of node) {
-          if (child instanceof Adw.ActionRow && child.activatableWidget) {
-            switchRows.push(child);
+          if (child instanceof Adw.PreferencesGroup) {
+            groups.push(child);
           }
-          collectRows(child);
+          if (child instanceof Adw.ActionRow && child.activatableWidget) {
+            activatableRows.push(child);
+          }
+          collectWidgets(child);
         }
       };
-      collectRows(window);
-      assert.equal(switchRows.length, 3);
+      collectWidgets(window);
+      assert.equal(groups.length, 3);
+      assert.equal(activatableRows.length, 3);
+
+      // Verify Diagnostics group is placed at the bottom with Enable Logging SwitchRow and Reset ActionRow
+      const diagnosticsGroup = groups[groups.length - 1];
+      assert.equal(diagnosticsGroup.title, 'Diagnostics');
+      const diagnosticsRows = [...diagnosticsGroup];
+      assert.equal(diagnosticsRows.length, 2);
+
+      const [loggingRow, resetRow] = diagnosticsRows;
+      assert.ok(loggingRow instanceof Adw.SwitchRow);
+      assert.equal(loggingRow, prefs.enableLoggingSwitch);
+      assert.equal(loggingRow.title, 'Enable Logging');
+      assert.equal(
+        loggingRow.subtitle,
+        'Write verbose debug logs to the GNOME Shell journal.'
+      );
+      assert.equal(loggingRow.get_active(), true);
+
+      // Verify bidirectional settings.bind on loggingRow
+      loggingRow.set_active(false);
+      assert.equal(gioSettings.get_boolean('enable-logging'), false);
+      gioSettings.set_boolean('enable-logging', true);
+      assert.equal(loggingRow.get_active(), true);
+
+      assert.ok(resetRow instanceof Adw.ActionRow);
+      assert.equal(resetRow.title, 'Restore Default Configuration');
+      assert.equal(
+        resetRow.subtitle,
+        'Reset all effect and logging preferences to their defaults.'
+      );
+      const resetButton = resetRow.activatableWidget;
+      assert.ok(resetButton instanceof Gtk.Button);
+      assert.equal(resetButton.label, 'Reset to Defaults');
+      assert.equal(resetButton.valign, Gtk.Align.CENTER);
+      assert.equal(resetButton.has_css_class('destructive-action'), true);
+      assert.equal([...window.headerBar].length, 0);
 
       // Verify external GSettings updates sync open widgets (LOW-02)
       gioSettings.set_double('friction', 6.4);
@@ -470,14 +510,7 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       prefs.maximizeEffectSwitch.emit('state-set', true);
       assert.equal(gioSettings.get_boolean('maximize-effect'), true);
 
-      // Simulate clicking the Reset button in the header bar (regression test for HIGH-01, LOW-02)
-      const resetButton = prefs.findWidgetByType(
-        window.get_content(),
-        Gtk.Button
-      );
-      assert.ok(resetButton);
-      assert.equal(resetButton.tooltip_text, 'Reset to Defaults');
-      assert.equal(resetButton.iconName, 'edit-clear-symbolic');
+      // Simulate clicking the Reset button inside Diagnostics group
       const delayBeforeReset = gioSettings.delayCount;
       assert.doesNotThrow(() => {
         resetButton.emit('clicked');
@@ -485,8 +518,16 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       assert.equal(
         gioSettings.delayCount,
         delayBeforeReset + 1,
-        'Reset button must batch default writes with delay()/apply()'
+        'Reset button must batch default resets with delay()/apply()'
       );
+
+      for (const { key } of PREFS_CONTROL_SPECS) {
+        assert.equal(
+          gioSettings.get_user_value(key),
+          null,
+          `Expected ${key} user value to be reset`
+        );
+      }
 
       assert.equal(
         gioSettings.get_double('friction'),
@@ -525,28 +566,14 @@ describe('GnomeWobblyWindowsExtension & Prefs Integration', () => {
       );
       assert.equal(prefs.enableLoggingSwitch.get_active(), false);
 
-      // Verify findWidgetByType guards null, non-iterable, string iterables, cycles, non-function types, and excessive depth (HIGH-04)
-      assert.equal(prefs.findWidgetByType(null, Adw.HeaderBar), null);
-      assert.equal(prefs.findWidgetByType({}, Adw.HeaderBar), null);
-      assert.equal(prefs.findWidgetByType('a', Adw.HeaderBar), null);
-      assert.equal(prefs.findWidgetByType(window.get_content(), null), null);
-      assert.equal(prefs.findWidgetByType(window.get_content(), {}), null);
-
-      const cyclicA = [];
-      const cyclicB = [cyclicA];
-      cyclicA.push(cyclicB);
-      assert.equal(prefs.findWidgetByType(cyclicA, Adw.HeaderBar), null);
-
-      let deep = [new Adw.HeaderBar()];
-      for (let i = 0; i < 80; i++) {
-        deep = [deep];
-      }
-      assert.equal(prefs.findWidgetByType(deep, Adw.HeaderBar), null);
-
-      // Verify closing the preferences window releases all 9 widget references and disconnects settings listener (MED-02, LOW-02)
+      // Verify closing the preferences window releases all 9 widget references, disconnects listener, and unbinds loggingRow
       assert.equal(gioSettings.signalCount('changed'), 1);
+      assert.equal(gioSettings.signalCount('changed::enable-logging'), 1);
       window.emit('close-request');
       assert.equal(gioSettings.signalCount('changed'), 0);
+      assert.equal(gioSettings.signalCount('changed::enable-logging'), 0);
+      gioSettings.set_boolean('enable-logging', true);
+      assert.equal(loggingRow.get_active(), false);
       for (const ctrl of PREFS_CONTROL_SPECS) {
         assert.equal(
           prefs[ctrl.field],

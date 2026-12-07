@@ -221,20 +221,37 @@ export const Main = {
   },
 };
 
+const DEFAULT_MOCK_SETTINGS = Object.freeze({
+  friction: 3.5,
+  'spring-k': 3.8,
+  'speedup-factor-divider': 12.0,
+  mass: 70.0,
+  'x-tiles': 6.0,
+  'y-tiles': 6.0,
+  'maximize-effect': true,
+  'resize-effect': false,
+  'enable-logging': false,
+});
+
+const RESET_SENTINEL = Symbol('reset');
+const _settingsBindings = new WeakMap();
+
 export class MockGioSettings extends SignalEmitter {
+  static unbind(object, property) {
+    const propMap = _settingsBindings.get(object);
+    const cleanup = propMap?.get(property);
+    if (cleanup) {
+      cleanup();
+      propMap.delete(property);
+    }
+  }
+
   constructor(initial = {}, { readOnlyKeys = [] } = {}) {
     super();
     this._readOnlyKeys = new Set(readOnlyKeys);
+    this._userKeys = new Set(Object.keys(initial));
     this._store = new Map([
-      ['friction', 3.5],
-      ['spring-k', 3.8],
-      ['speedup-factor-divider', 12.0],
-      ['mass', 70.0],
-      ['x-tiles', 6.0],
-      ['y-tiles', 6.0],
-      ['maximize-effect', true],
-      ['resize-effect', false],
-      ['enable-logging', false],
+      ...Object.entries(DEFAULT_MOCK_SETTINGS),
       ...Object.entries(initial),
     ]);
     this._pending = null;
@@ -256,10 +273,17 @@ export class MockGioSettings extends SignalEmitter {
     const entries = [...this._pending.entries()];
     this._pending = null;
     for (const [key, val] of entries) {
-      this._store.set(key, val);
+      if (val === RESET_SENTINEL) {
+        this._userKeys.delete(key);
+        this._store.set(key, DEFAULT_MOCK_SETTINGS[key]);
+      } else {
+        this._userKeys.add(key);
+        this._store.set(key, val);
+      }
     }
     for (const [key] of entries) {
       this.emit('changed', key);
+      this.emit(`changed::${key}`, key);
     }
   }
 
@@ -272,9 +296,86 @@ export class MockGioSettings extends SignalEmitter {
     return !this._readOnlyKeys.has(key);
   }
 
+  get_user_value(key) {
+    if (this._pending?.has(key)) {
+      const val = this._pending.get(key);
+      return val === RESET_SENTINEL ? null : val;
+    }
+    return this._userKeys.has(key) ? this._store.get(key) : null;
+  }
+
+  reset(key) {
+    if (!this.is_writable(key)) return;
+    if (!Object.hasOwn(DEFAULT_MOCK_SETTINGS, key)) return;
+    if (this._pending) {
+      this._pending.set(key, RESET_SENTINEL);
+    } else {
+      this._userKeys.delete(key);
+      this._store.set(key, DEFAULT_MOCK_SETTINGS[key]);
+      this.emit('changed', key);
+      this.emit(`changed::${key}`, key);
+    }
+  }
+
+  bind(key, object, property, _flags = 0) {
+    MockGioSettings.unbind(object, property);
+    let syncing = false;
+    const isBoolean = typeof DEFAULT_MOCK_SETTINGS[key] === 'boolean';
+    const readSetting = () =>
+      isBoolean ? this.get_boolean(key) : this.get_double(key);
+    const writeSetting = (val) => {
+      if (isBoolean) {
+        this.set_boolean(key, val);
+      } else {
+        this.set_double(key, val);
+      }
+    };
+
+    const applyToObject = () => {
+      if (syncing) return;
+      const val = readSetting();
+      if (object[property] !== val) {
+        syncing = true;
+        try {
+          object[property] = val;
+        } finally {
+          syncing = false;
+        }
+      }
+    };
+
+    applyToObject();
+
+    const changedId = this.connect(`changed::${key}`, applyToObject);
+    const notifyId = object.connect(`notify::${property}`, () => {
+      if (syncing) return;
+      const val = object[property];
+      if (readSetting() !== val) {
+        syncing = true;
+        try {
+          writeSetting(val);
+        } finally {
+          syncing = false;
+        }
+      }
+    });
+
+    let propMap = _settingsBindings.get(object);
+    if (!propMap) {
+      propMap = new Map();
+      _settingsBindings.set(object, propMap);
+    }
+    propMap.set(property, () => {
+      this.disconnect(changedId);
+      object.disconnect(notifyId);
+    });
+    void _flags;
+  }
+
   get_double(key) {
     if (this._pending?.has(key)) {
-      return this._pending.get(key);
+      const val = this._pending.get(key);
+      return val === RESET_SENTINEL ? DEFAULT_MOCK_SETTINGS[key] : val;
     }
     return this._store.get(key);
   }
@@ -284,14 +385,17 @@ export class MockGioSettings extends SignalEmitter {
     if (this._pending) {
       this._pending.set(key, val);
     } else {
+      this._userKeys.add(key);
       this._store.set(key, val);
       this.emit('changed', key);
+      this.emit(`changed::${key}`, key);
     }
   }
 
   get_boolean(key) {
     if (this._pending?.has(key)) {
-      return this._pending.get(key);
+      const val = this._pending.get(key);
+      return val === RESET_SENTINEL ? DEFAULT_MOCK_SETTINGS[key] : val;
     }
     return this._store.get(key);
   }
@@ -301,11 +405,20 @@ export class MockGioSettings extends SignalEmitter {
     if (this._pending) {
       this._pending.set(key, val);
     } else {
+      this._userKeys.add(key);
       this._store.set(key, val);
       this.emit('changed', key);
+      this.emit(`changed::${key}`, key);
     }
   }
 }
+
+export const Gio = {
+  Settings: MockGioSettings,
+  SettingsBindFlags: {
+    DEFAULT: 0,
+  },
+};
 
 export class Extension {
   constructor(settings = new MockGioSettings()) {
@@ -332,10 +445,19 @@ class MockWidget extends SignalEmitter {
     super();
     Object.assign(this, props);
     this._children = [];
+    this._cssClasses = new Set();
   }
 
   add(child) {
     this._children.push(child);
+  }
+
+  add_css_class(name) {
+    this._cssClasses.add(name);
+  }
+
+  has_css_class(name) {
+    return this._cssClasses.has(name);
   }
 
   [Symbol.iterator]() {
@@ -380,6 +502,34 @@ export class MockActionRow extends MockWidget {
 
   set_activatable_widget(widget) {
     this.activatableWidget = widget;
+  }
+}
+
+export class MockSwitchRow extends MockActionRow {
+  constructor(props = {}) {
+    const { active = false, ...rest } = props;
+    super(rest);
+    this._active = Boolean(active);
+  }
+
+  get active() {
+    return this._active;
+  }
+
+  set active(v) {
+    this.set_active(v);
+  }
+
+  set_active(v) {
+    const next = Boolean(v);
+    if (this._active !== next) {
+      this._active = next;
+      this.emit('notify::active');
+    }
+  }
+
+  get_active() {
+    return this._active;
   }
 }
 
@@ -457,6 +607,7 @@ export const Adw = {
   PreferencesPage: MockPreferencesPage,
   PreferencesGroup: MockPreferencesGroup,
   ActionRow: MockActionRow,
+  SwitchRow: MockSwitchRow,
 };
 
 export const Gtk = {
