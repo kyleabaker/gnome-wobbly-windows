@@ -32,7 +32,7 @@ const ADVERSARIAL_NUMS = [
   Number.MAX_SAFE_INTEGER,
   Number.MAX_VALUE,
   -Number.MAX_VALUE,
-  NaN,
+  Number.NaN,
   Infinity,
   -Infinity,
   null,
@@ -51,31 +51,51 @@ const ADVERSARIAL_KEYS = [
   'valueOf',
 ];
 
+function formatValue(val) {
+  if (
+    val === null ||
+    val === undefined ||
+    typeof val === 'number' ||
+    typeof val === 'string' ||
+    typeof val === 'boolean'
+  ) {
+    return String(val);
+  }
+  return JSON.stringify(val);
+}
+
+function assertAdversarialSetting(key, val) {
+  const out = sanitizeNumericSetting(key, val);
+  if (typeof out !== 'number' || !Number.isFinite(out)) {
+    throw new TypeError(
+      `Non-finite or non-number output ${String(out)} for (${key}, ${formatValue(val)})`
+    );
+  }
+  if (!Object.hasOwn(SETTINGS_RANGES, key)) {
+    if (typeof out === 'function') {
+      throw new TypeError(`Prototype confusion for key=${key}: got function`);
+    }
+    return;
+  }
+
+  const { min, max, digits } = SETTINGS_RANGES[key];
+  if (!Number.isFinite(val) && out !== DEFAULT_SETTINGS[key]) {
+    throw new Error(
+      `Expected default ${DEFAULT_SETTINGS[key]} for (${key}, ${formatValue(val)}), got ${out}`
+    );
+  }
+  if (out < min || out > max) {
+    throw new Error(`Out-of-range ${out} for ${key} [${min}, ${max}]`);
+  }
+  if (digits === 0 && !Number.isInteger(out)) {
+    throw new Error(`Non-integer ${out} for 0-digit setting ${key}`);
+  }
+}
+
 function fuzzSettingsInvariants(rng, iterations = 2000) {
   for (const key of ADVERSARIAL_KEYS) {
     for (const val of ADVERSARIAL_NUMS) {
-      const out = sanitizeNumericSetting(key, val);
-      if (typeof out !== 'number' || !Number.isFinite(out)) {
-        throw new Error(
-          `Non-finite or non-number output ${String(out)} for (${key}, ${String(val)})`
-        );
-      }
-      if (Object.hasOwn(SETTINGS_RANGES, key)) {
-        const { min, max, digits } = SETTINGS_RANGES[key];
-        if (!Number.isFinite(val) && out !== DEFAULT_SETTINGS[key]) {
-          throw new Error(
-            `Expected default ${DEFAULT_SETTINGS[key]} for (${key}, ${String(val)}), got ${out}`
-          );
-        }
-        if (out < min || out > max) {
-          throw new Error(`Out-of-range ${out} for ${key} [${min}, ${max}]`);
-        }
-        if (digits === 0 && !Number.isInteger(out)) {
-          throw new Error(`Non-integer ${out} for 0-digit setting ${key}`);
-        }
-      } else if (typeof out === 'function') {
-        throw new Error(`Prototype confusion for key=${key}: got function`);
-      }
+      assertAdversarialSetting(key, val);
     }
   }
 
@@ -87,6 +107,32 @@ function fuzzSettingsInvariants(rng, iterations = 2000) {
     const { min, max } = SETTINGS_RANGES[key];
     if (!Number.isFinite(out) || out < min || out > max) {
       throw new Error(`Random fuzz failure: ${key}(${raw}) -> ${out}`);
+    }
+  }
+}
+
+function applyRandomModelAction(model, rng, pickNum) {
+  const action = Math.floor(rng() * 5);
+  if (action === 0) model.grab(pickNum(), pickNum());
+  else if (action === 1) model.move(pickNum(), pickNum());
+  else if (action === 2) model.maximize();
+  else if (action === 3) model.unmaximize();
+  else model.step(pickNum());
+}
+
+function assertFiniteModelState(model, ep, op) {
+  for (const obj of model.objects) {
+    if (
+      !Number.isFinite(obj.x) ||
+      !Number.isFinite(obj.y) ||
+      !Number.isFinite(obj.velocityX) ||
+      !Number.isFinite(obj.velocityY) ||
+      !Number.isFinite(obj.forceX) ||
+      !Number.isFinite(obj.forceY)
+    ) {
+      throw new TypeError(
+        `Episode ${ep} op ${op}: non-finite physics state ${JSON.stringify(obj)}`
+      );
     }
   }
 }
@@ -107,27 +153,8 @@ function fuzzWobblyModelInvariants(rng, episodes = 250) {
     });
 
     for (let op = 0; op < 60; op++) {
-      const action = Math.floor(rng() * 5);
-      if (action === 0) model.grab(pickNum(), pickNum());
-      else if (action === 1) model.move(pickNum(), pickNum());
-      else if (action === 2) model.maximize();
-      else if (action === 3) model.unmaximize();
-      else model.step(pickNum());
-
-      for (const obj of model.objects) {
-        if (
-          !Number.isFinite(obj.x) ||
-          !Number.isFinite(obj.y) ||
-          !Number.isFinite(obj.velocityX) ||
-          !Number.isFinite(obj.velocityY) ||
-          !Number.isFinite(obj.forceX) ||
-          !Number.isFinite(obj.forceY)
-        ) {
-          throw new Error(
-            `Episode ${ep} op ${op}: non-finite physics state ${JSON.stringify(obj)}`
-          );
-        }
-      }
+      applyRandomModelAction(model, rng, pickNum);
+      assertFiniteModelState(model, ep, op);
     }
     model.dispose();
   }

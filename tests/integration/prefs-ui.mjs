@@ -181,7 +181,7 @@ try {
     (w) => w instanceof Adw.PreferencesGroup
   );
   assertEqual(groups.length, 3, 'Expected 3 PreferencesGroups on page');
-  const diagnosticsGroup = groups[groups.length - 1];
+  const diagnosticsGroup = groups.at(-1);
   assertEqual(
     diagnosticsGroup.get_title(),
     'Diagnostics',

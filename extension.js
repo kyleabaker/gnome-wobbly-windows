@@ -50,6 +50,64 @@ const ALLOWED_RESIZE_OPS = new Set([
 ]);
 
 /**
+ * Check whether a vertical maximize/tile transition changed vertical extent
+ * or monitor-edge snapping.
+ *
+ * @param {object} sourceRect
+ * @param {object} targetRect
+ * @param {object | undefined} monitor
+ * @returns {boolean}
+ */
+function didVerticalMaximizeChange(sourceRect, targetRect, monitor) {
+  if (!monitor) {
+    return false;
+  }
+  const monitorRight = monitor.x + monitor.width;
+  return (
+    sourceRect.y !== targetRect.y ||
+    sourceRect.y + sourceRect.height !== targetRect.y + targetRect.height ||
+    (sourceRect.x === monitor.x) !== (targetRect.x === monitor.x) ||
+    (sourceRect.x + sourceRect.width === monitorRight) !==
+      (targetRect.x + targetRect.width === monitorRight)
+  );
+}
+
+/**
+ * Determine whether a maximized `size-changed` transition should play the
+ * maximize wobble animation.
+ *
+ * @param {number} op
+ * @param {number} maximizedFlags
+ * @param {object} sourceRect
+ * @param {object} targetRect
+ * @param {object | undefined} monitor
+ * @returns {boolean}
+ */
+function shouldAnimateMaximize(
+  op,
+  maximizedFlags,
+  sourceRect,
+  targetRect,
+  monitor
+) {
+  if (op !== Meta.SizeChange.MAXIMIZE) {
+    return false;
+  }
+  if (maximizedFlags === Meta.MaximizeFlags.BOTH) {
+    return (
+      sourceRect.x !== targetRect.x ||
+      sourceRect.y !== targetRect.y ||
+      sourceRect.width !== targetRect.width ||
+      sourceRect.height !== targetRect.height
+    );
+  }
+  if (maximizedFlags === Meta.MaximizeFlags.VERTICAL) {
+    return didVerticalMaximizeChange(sourceRect, targetRect, monitor);
+  }
+  return false;
+}
+
+/**
  * Gnome Wobbly Windows extension
  *
  * @name GnomeWobblyWindowsExtension
@@ -170,7 +228,7 @@ export default class GnomeWobblyWindowsExtension extends Extension {
         }
 
         const effect = actor.get_effect(EFFECT_NAME);
-        if (!effect || effect.operationType !== 'move') {
+        if (effect?.operationType !== 'move') {
           this.destroyActorEffect(actor);
           actor.add_effect_with_name(
             EFFECT_NAME,
@@ -184,11 +242,13 @@ export default class GnomeWobblyWindowsExtension extends Extension {
     );
 
     this._connectSignal(global.window_manager, 'size-changed', (wm, actor) => {
-      const pending = actor ? this._pendingSourceRects?.get(actor) : null;
-      const sourceRect = pending?.rect ?? null;
-      if (actor) {
-        this._pendingSourceRects?.delete(actor);
+      if (!actor) {
+        return;
       }
+
+      const pending = this._pendingSourceRects?.get(actor);
+      const sourceRect = pending?.rect ?? null;
+      this._pendingSourceRects?.delete(actor);
 
       if (isActorDestroyed(actor) || !sourceRect || !actor.meta_window) {
         return;
@@ -197,55 +257,45 @@ export default class GnomeWobblyWindowsExtension extends Extension {
       const targetRect = actor.meta_window.get_frame_rect();
       const maximizedFlags = getMaximizedFlags(actor.meta_window);
 
-      // check if the window is maximized
-      if (maximizedFlags) {
-        this.destroyActorEffect(actor);
-
-        if (!this.settingsData.MAXIMIZE_EFFECT.get()) {
-          return;
-        }
-
-        const monitor =
-          Main.layoutManager?.monitors?.[actor.meta_window.get_monitor()];
-
-        const monitorRight = monitor ? monitor.x + monitor.width : 0;
-        const isMaximizeOp = pending.op === Meta.SizeChange.MAXIMIZE;
-        const rectChanged =
-          sourceRect.x !== targetRect.x ||
-          sourceRect.y !== targetRect.y ||
-          sourceRect.width !== targetRect.width ||
-          sourceRect.height !== targetRect.height;
-        // check if the window is maximized
-        if (
-          isMaximizeOp &&
-          ((maximizedFlags === Meta.MaximizeFlags.BOTH && rectChanged) ||
-            (maximizedFlags === Meta.MaximizeFlags.VERTICAL &&
-              monitor &&
-              (sourceRect.y !== targetRect.y ||
-                sourceRect.y + sourceRect.height !==
-                  targetRect.y + targetRect.height ||
-                (sourceRect.x === monitor.x) !== (targetRect.x === monitor.x) ||
-                (sourceRect.x + sourceRect.width === monitorRight) !==
-                  (targetRect.x + targetRect.width === monitorRight))))
-        ) {
-          actor.add_effect_with_name(
-            EFFECT_NAME,
-            new WobblyEffect({
-              settingsData: this.settingsData,
-              op: 'maximized',
-            })
-          );
-        }
-      } else {
+      if (!maximizedFlags) {
         // check if the window is moved
         const effect = actor.get_effect(EFFECT_NAME);
-        if (effect && 'move' === effect.operationType && !effect.ended) {
+        if (effect?.operationType === 'move' && !effect.ended) {
           this.destroyActorEffect(actor);
           actor.add_effect_with_name(
             EFFECT_NAME,
             new WobblyEffect({ settingsData: this.settingsData, op: 'move' })
           );
         }
+        return;
+      }
+
+      // check if the window is maximized
+      this.destroyActorEffect(actor);
+
+      if (!this.settingsData.MAXIMIZE_EFFECT.get()) {
+        return;
+      }
+
+      const monitor =
+        Main.layoutManager?.monitors?.[actor.meta_window.get_monitor()];
+
+      if (
+        shouldAnimateMaximize(
+          pending.op,
+          maximizedFlags,
+          sourceRect,
+          targetRect,
+          monitor
+        )
+      ) {
+        actor.add_effect_with_name(
+          EFFECT_NAME,
+          new WobblyEffect({
+            settingsData: this.settingsData,
+            op: 'maximized',
+          })
+        );
       }
     });
 

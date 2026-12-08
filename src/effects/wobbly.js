@@ -47,6 +47,26 @@ const MAXIMIZED_MIN_TILES = 10;
 const MAX_SUBSTEPS_PER_FRAME = 4;
 
 /**
+ * Return `value` when finite, otherwise `0`.
+ *
+ * @param {number} value
+ * @returns {number}
+ */
+function toFiniteOrZero(value) {
+  return Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * Return `value` when finite and at least one pixel wide/tall, otherwise `0`.
+ *
+ * @param {number} value
+ * @returns {number}
+ */
+function toValidDimension(value) {
+  return Number.isFinite(value) && value >= 1 ? value : 0;
+}
+
+/**
  * Wobbly effect: wobbly windows effect for GNOME Shell. Based on the
  * Compiz Wobbly Windows effect.
  *
@@ -137,6 +157,105 @@ export class WobblyEffect extends Clutter.DeformEffect {
   }
 
   /**
+   * Snapshot and sanitize initial actor size, position, and pointer state.
+   *
+   * @param {Clutter.Actor | Meta.WindowActor} actor
+   */
+  _initGeometry(actor) {
+    const [rawW = 0, rawH = 0] = actor.get_size() ?? [];
+    const [rawX = 0, rawY = 0] = actor.get_position() ?? [];
+    const [rawMouseX = 0, rawMouseY = 0] = global.get_pointer() ?? [];
+
+    this.width = toValidDimension(rawW);
+    this.height = toValidDimension(rawH);
+    this.newX = toFiniteOrZero(rawX);
+    this.newY = toFiniteOrZero(rawY);
+    this.oldX = this.newX;
+    this.oldY = this.newY;
+    this.mouseX = toFiniteOrZero(rawMouseX);
+    this.mouseY = toFiniteOrZero(rawMouseY);
+    this.invWidth = this.width >= 1 ? 1 / this.width : 0;
+    this.invHeight = this.height >= 1 ? 1 / this.height : 0;
+  }
+
+  /**
+   * Precompute static cubic Bernstein basis weights and rest vertex buffers.
+   */
+  _initMeshBuffers() {
+    this.stride = this.X_TILES + 1;
+    const numPoints = this.stride * (this.Y_TILES + 1);
+
+    this.coeff = new Float32Array(numPoints * 16);
+    this.deformedX = new Float32Array(numPoints);
+    this.deformedY = new Float32Array(numPoints);
+
+    let pIdx = 0;
+    let cIdx = 0;
+
+    for (let y = 0; y <= this.Y_TILES; y++) {
+      const ty = y / this.Y_TILES;
+      const invTy = 1 - ty;
+      const ty1 = invTy ** 3;
+      const ty2 = 3 * ty * invTy ** 2;
+      const ty3 = 3 * ty ** 2 * invTy;
+      const ty4 = ty ** 3;
+
+      for (let x = 0; x <= this.X_TILES; x++) {
+        const tx = x / this.X_TILES;
+        const invTx = 1 - tx;
+        const tx1 = invTx ** 3;
+        const tx2 = 3 * tx * invTx ** 2;
+        const tx3 = 3 * tx ** 2 * invTx;
+        const tx4 = tx ** 3;
+
+        this.coeff[cIdx] = tx1 * ty1;
+        this.coeff[cIdx + 1] = tx2 * ty1;
+        this.coeff[cIdx + 2] = tx3 * ty1;
+        this.coeff[cIdx + 3] = tx4 * ty1;
+        this.coeff[cIdx + 4] = tx1 * ty2;
+        this.coeff[cIdx + 5] = tx2 * ty2;
+        this.coeff[cIdx + 6] = tx3 * ty2;
+        this.coeff[cIdx + 7] = tx4 * ty2;
+        this.coeff[cIdx + 8] = tx1 * ty3;
+        this.coeff[cIdx + 9] = tx2 * ty3;
+        this.coeff[cIdx + 10] = tx3 * ty3;
+        this.coeff[cIdx + 11] = tx4 * ty3;
+        this.coeff[cIdx + 12] = tx1 * ty4;
+        this.coeff[cIdx + 13] = tx2 * ty4;
+        this.coeff[cIdx + 14] = tx3 * ty4;
+        this.coeff[cIdx + 15] = tx4 * ty4;
+
+        this.deformedX[pIdx] = tx * this.width;
+        this.deformedY[pIdx] = ty * this.height;
+
+        pIdx++;
+        cIdx += 16;
+      }
+    }
+  }
+
+  /**
+   * Configure initial physics anchor or impulse for the active operation type.
+   *
+   * @param {Clutter.Actor | Meta.WindowActor} actor
+   */
+  _initOperation(actor) {
+    if (this.operationType === 'unmaximized') {
+      this.wobblyModel.unmaximize();
+      this.ended = true;
+    } else if (this.operationType === 'maximized') {
+      this.wobblyModel.maximize();
+      this.ended = true;
+    } else {
+      this.wobblyModel.grab(this.mouseX - this.newX, this.mouseY - this.newY);
+      this.moveEvent = actor.connect(
+        'notify::allocation',
+        this.on_move_event.bind(this)
+      );
+    }
+  }
+
+  /**
    * Set the actor for the effect.
    *
    * @param {Clutter.Actor | Meta.WindowActor | null} actor
@@ -151,117 +270,40 @@ export class WobblyEffect extends Clutter.DeformEffect {
       return;
     }
 
-    if (isActorDestroyed(actor)) {
+    if (isActorDestroyed(actor) || this.initialized) {
       return;
     }
 
-    if (!this.initialized) {
-      this.initialized = true;
-      this._actor = actor;
+    this.initialized = true;
+    this._actor = actor;
 
-      const [rawW = 0, rawH = 0] = actor.get_size() ?? [];
-      const [rawX = 0, rawY = 0] = actor.get_position() ?? [];
-      const [rawMouseX = 0, rawMouseY = 0] = global.get_pointer() ?? [];
+    this._initGeometry(actor);
+    this._initMeshBuffers();
 
-      this.width = Number.isFinite(rawW) && rawW >= 1 ? rawW : 0;
-      this.height = Number.isFinite(rawH) && rawH >= 1 ? rawH : 0;
-      this.newX = Number.isFinite(rawX) ? rawX : 0;
-      this.newY = Number.isFinite(rawY) ? rawY : 0;
-      this.oldX = this.newX;
-      this.oldY = this.newY;
-      this.mouseX = Number.isFinite(rawMouseX) ? rawMouseX : 0;
-      this.mouseY = Number.isFinite(rawMouseY) ? rawMouseY : 0;
-      this.invWidth = this.width >= 1 ? 1 / this.width : 0;
-      this.invHeight = this.height >= 1 ? 1 / this.height : 0;
+    this.wobblyModel = new WobblyModel({
+      friction: this.FRICTION,
+      springK: this.SPRING_K,
+      mass: this.MASS,
+      sizeX: this.width,
+      sizeY: this.height,
+    });
 
-      this.stride = this.X_TILES + 1;
-      const numPoints = this.stride * (this.Y_TILES + 1);
+    this._initOperation(actor);
 
-      this.coeff = new Float32Array(numPoints * 16);
-      this.deformedX = new Float32Array(numPoints);
-      this.deformedY = new Float32Array(numPoints);
+    this.overviewShowingEvent = Main.overview?.connect('showing', () =>
+      this.destroy()
+    );
 
-      let pIdx = 0;
-      let cIdx = 0;
+    startEffectTimeline(
+      this,
+      actor,
+      WobblyEffect.CLUTTER_TIMELINE_DURATION,
+      (timer, msec) => this.on_new_frame_event(timer, msec)
+    );
 
-      for (let y = 0; y <= this.Y_TILES; y++) {
-        const ty = y / this.Y_TILES;
-        const invTy = 1 - ty;
-        const ty1 = invTy ** 3;
-        const ty2 = 3 * ty * invTy ** 2;
-        const ty3 = 3 * ty ** 2 * invTy;
-        const ty4 = ty ** 3;
-
-        for (let x = 0; x <= this.X_TILES; x++) {
-          const tx = x / this.X_TILES;
-          const invTx = 1 - tx;
-          const tx1 = invTx ** 3;
-          const tx2 = 3 * tx * invTx ** 2;
-          const tx3 = 3 * tx ** 2 * invTx;
-          const tx4 = tx ** 3;
-
-          this.coeff[cIdx] = tx1 * ty1;
-          this.coeff[cIdx + 1] = tx2 * ty1;
-          this.coeff[cIdx + 2] = tx3 * ty1;
-          this.coeff[cIdx + 3] = tx4 * ty1;
-          this.coeff[cIdx + 4] = tx1 * ty2;
-          this.coeff[cIdx + 5] = tx2 * ty2;
-          this.coeff[cIdx + 6] = tx3 * ty2;
-          this.coeff[cIdx + 7] = tx4 * ty2;
-          this.coeff[cIdx + 8] = tx1 * ty3;
-          this.coeff[cIdx + 9] = tx2 * ty3;
-          this.coeff[cIdx + 10] = tx3 * ty3;
-          this.coeff[cIdx + 11] = tx4 * ty3;
-          this.coeff[cIdx + 12] = tx1 * ty4;
-          this.coeff[cIdx + 13] = tx2 * ty4;
-          this.coeff[cIdx + 14] = tx3 * ty4;
-          this.coeff[cIdx + 15] = tx4 * ty4;
-
-          this.deformedX[pIdx] = tx * this.width;
-          this.deformedY[pIdx] = ty * this.height;
-
-          pIdx++;
-          cIdx += 16;
-        }
-      }
-
-      this.wobblyModel = new WobblyModel({
-        friction: this.FRICTION,
-        springK: this.SPRING_K,
-        mass: this.MASS,
-        sizeX: this.width,
-        sizeY: this.height,
-      });
-
-      if ('unmaximized' === this.operationType) {
-        this.wobblyModel.unmaximize();
-        this.ended = true;
-      } else if ('maximized' === this.operationType) {
-        this.wobblyModel.maximize();
-        this.ended = true;
-      } else {
-        this.wobblyModel.grab(this.mouseX - this.newX, this.mouseY - this.newY);
-        this.moveEvent = actor.connect(
-          'notify::allocation',
-          this.on_move_event.bind(this)
-        );
-      }
-
-      this.overviewShowingEvent = Main.overview?.connect('showing', () =>
-        this.destroy()
-      );
-
-      startEffectTimeline(
-        this,
-        actor,
-        WobblyEffect.CLUTTER_TIMELINE_DURATION,
-        (timer, msec) => this.on_new_frame_event(timer, msec)
-      );
-
-      this._log(
-        `WobblyEffect started (op=${this.operationType}, size=${this.width}x${this.height}, tiles=${this.X_TILES}x${this.Y_TILES})`
-      );
-    }
+    this._log(
+      `WobblyEffect started (op=${this.operationType}, size=${this.width}x${this.height}, tiles=${this.X_TILES}x${this.Y_TILES})`
+    );
   }
 
   /**
@@ -358,6 +400,57 @@ export class WobblyEffect extends Clutter.DeformEffect {
   }
 
   /**
+   * Compute the number of physics substeps to execute for the current frame.
+   *
+   * @param {number} msec
+   * @returns {number}
+   */
+  _computeSubsteps(msec) {
+    if (this.msecOld === null) {
+      this.msecOld = msec;
+      return 1;
+    }
+
+    const elapsed = Math.max(0, msec - this.msecOld);
+    this.msecOld = msec;
+    this.timeAccumulator += elapsed / this.SPEEDUP_FACTOR;
+    const numSteps = Math.floor(this.timeAccumulator);
+    if (numSteps > MAX_SUBSTEPS_PER_FRAME) {
+      this.timeAccumulator = 0;
+      return MAX_SUBSTEPS_PER_FRAME;
+    }
+
+    this.timeAccumulator -= numSteps;
+    return numSteps;
+  }
+
+  /**
+   * Recompute deformed mesh vertex coordinates from current model control points.
+   */
+  _updateDeformedMesh() {
+    const obj = this.wobblyModel.objects;
+    const coeff = this.coeff;
+    const defX = this.deformedX;
+    const defY = this.deformedY;
+    const totalPoints = this.stride * (this.Y_TILES + 1);
+
+    let cIdx = 0;
+    for (let p = 0; p < totalPoints; p++) {
+      let dx = 0;
+      let dy = 0;
+      for (let i = 0; i < 16; i++) {
+        const c = coeff[cIdx + i];
+        const o = obj[i];
+        dx += c * o.x;
+        dy += c * o.y;
+      }
+      defX[p] = dx;
+      defY[p] = dy;
+      cIdx += 16;
+    }
+  }
+
+  /**
    * Update the effect on each timeline frame.
    *
    * @param {Clutter.Timeline} timer
@@ -381,21 +474,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
       return;
     }
 
-    let numSteps;
-    if (this.msecOld !== null) {
-      const elapsed = Math.max(0, msec - this.msecOld);
-      this.timeAccumulator += elapsed / this.SPEEDUP_FACTOR;
-      numSteps = Math.floor(this.timeAccumulator);
-      if (numSteps > MAX_SUBSTEPS_PER_FRAME) {
-        numSteps = MAX_SUBSTEPS_PER_FRAME;
-        this.timeAccumulator = 0;
-      } else {
-        this.timeAccumulator -= numSteps;
-      }
-    } else {
-      numSteps = 1;
-    }
-    this.msecOld = msec;
+    const numSteps = this._computeSubsteps(msec);
 
     if (numSteps > 0 && this.wobblyModel.movement) {
       this.wobblyModel.step(numSteps);
@@ -412,27 +491,7 @@ export class WobblyEffect extends Clutter.DeformEffect {
     }
     this._dirty = false;
 
-    const obj = this.wobblyModel.objects;
-    const coeff = this.coeff;
-    const defX = this.deformedX;
-    const defY = this.deformedY;
-    const totalPoints = this.stride * (this.Y_TILES + 1);
-
-    let cIdx = 0;
-    for (let p = 0; p < totalPoints; p++) {
-      let dx = 0;
-      let dy = 0;
-      for (let i = 0; i < 16; i++) {
-        const c = coeff[cIdx + i];
-        const o = obj[i];
-        dx += c * o.x;
-        dy += c * o.y;
-      }
-      defX[p] = dx;
-      defY[p] = dy;
-      cIdx += 16;
-    }
-
+    this._updateDeformedMesh();
     this.invalidate();
   }
 
@@ -463,11 +522,11 @@ export class WobblyEffect extends Clutter.DeformEffect {
     }
 
     const ix = Math.min(
-      Math.max(0, (v.tx * this.X_TILES + 0.5) >> 0),
+      Math.max(0, Math.trunc(v.tx * this.X_TILES + 0.5)),
       this.X_TILES
     );
     const iy = Math.min(
-      Math.max(0, (v.ty * this.Y_TILES + 0.5) >> 0),
+      Math.max(0, Math.trunc(v.ty * this.Y_TILES + 0.5)),
       this.Y_TILES
     );
 

@@ -45,6 +45,38 @@ const DIVERGENCE_LIMIT = 1e9;
 const MAX_ANCHOR_COORD = 1e8;
 
 /**
+ * Check whether an integrated grid object has become non-finite or diverged.
+ *
+ * @param {object} object
+ * @returns {boolean}
+ */
+function isObjectDiverged(object) {
+  return (
+    !Number.isFinite(object.x) ||
+    !Number.isFinite(object.y) ||
+    !Number.isFinite(object.velocityX) ||
+    !Number.isFinite(object.velocityY) ||
+    Math.abs(object.x) > DIVERGENCE_LIMIT ||
+    Math.abs(object.y) > DIVERGENCE_LIMIT
+  );
+}
+
+/**
+ * Check whether an integrated grid object still exceeds rest thresholds.
+ *
+ * @param {object} object
+ * @returns {boolean}
+ */
+function isObjectMoving(object) {
+  return (
+    Math.abs(object.velocityX) > VELOCITY_EPSILON ||
+    Math.abs(object.velocityY) > VELOCITY_EPSILON ||
+    Math.abs(object.forceX) > FORCE_EPSILON ||
+    Math.abs(object.forceY) > FORCE_EPSILON
+  );
+}
+
+/**
  * Wobbly model: creates a grid of objects and springs between them to simulate a wobbly window.
  *
  * @name WobblyModel
@@ -282,6 +314,69 @@ export class WobblyModel {
   }
 
   /**
+   * Reset velocities, forces, and grid positions after numerical divergence.
+   */
+  _resetAfterDivergence() {
+    for (const object of this.objects) {
+      object.velocityX = 0;
+      object.velocityY = 0;
+      object.forceX = 0;
+      object.forceY = 0;
+    }
+    this._initializeObjectPositions();
+    this.movement = false;
+    this.resetOccurred = true;
+  }
+
+  /**
+   * Execute a single spring-mass integration substep.
+   *
+   * @returns {boolean | null} Whether motion remains, or `null` if diverged and reset.
+   */
+  _stepSubstep() {
+    for (const spring of this.springs) {
+      const fx = this.springK * (spring.b.x - spring.a.x - spring.offsetX);
+      spring.a.forceX += fx;
+      spring.b.forceX -= fx;
+
+      const fy = this.springK * (spring.b.y - spring.a.y - spring.offsetY);
+      spring.a.forceY += fy;
+      spring.b.forceY -= fy;
+    }
+
+    let moved = false;
+    let diverged = false;
+    for (const object of this.objects) {
+      if (!object.immobile) {
+        object.forceX -= this.friction * object.velocityX;
+        object.forceY -= this.friction * object.velocityY;
+
+        object.velocityX += object.forceX * this.invMass;
+        object.velocityY += object.forceY * this.invMass;
+
+        object.x += object.velocityX;
+        object.y += object.velocityY;
+
+        if (isObjectDiverged(object)) {
+          diverged = true;
+        } else if (isObjectMoving(object)) {
+          moved = true;
+        }
+      }
+
+      object.forceX = 0;
+      object.forceY = 0;
+    }
+
+    if (diverged) {
+      this._resetAfterDivergence();
+      return null;
+    }
+
+    return moved;
+  }
+
+  /**
    * Step the model.
    *
    * @param {number} [steps=1]
@@ -299,65 +394,11 @@ export class WobblyModel {
 
     // Apply forces across substeps
     for (let j = 0; j < count; j++) {
-      movementStep = false;
-
-      for (const spring of this.springs) {
-        const fx = this.springK * (spring.b.x - spring.a.x - spring.offsetX);
-        spring.a.forceX += fx;
-        spring.b.forceX -= fx;
-
-        const fy = this.springK * (spring.b.y - spring.a.y - spring.offsetY);
-        spring.a.forceY += fy;
-        spring.b.forceY -= fy;
-      }
-
-      let diverged = false;
-      for (const object of this.objects) {
-        if (!object.immobile) {
-          object.forceX -= this.friction * object.velocityX;
-          object.forceY -= this.friction * object.velocityY;
-
-          object.velocityX += object.forceX * this.invMass;
-          object.velocityY += object.forceY * this.invMass;
-
-          object.x += object.velocityX;
-          object.y += object.velocityY;
-
-          if (
-            !Number.isFinite(object.x) ||
-            !Number.isFinite(object.y) ||
-            !Number.isFinite(object.velocityX) ||
-            !Number.isFinite(object.velocityY) ||
-            Math.abs(object.x) > DIVERGENCE_LIMIT ||
-            Math.abs(object.y) > DIVERGENCE_LIMIT
-          ) {
-            diverged = true;
-          } else if (
-            Math.abs(object.velocityX) > VELOCITY_EPSILON ||
-            Math.abs(object.velocityY) > VELOCITY_EPSILON ||
-            Math.abs(object.forceX) > FORCE_EPSILON ||
-            Math.abs(object.forceY) > FORCE_EPSILON
-          ) {
-            movementStep = true;
-          }
-        }
-
-        object.forceX = 0;
-        object.forceY = 0;
-      }
-
-      if (diverged) {
-        for (const object of this.objects) {
-          object.velocityX = 0;
-          object.velocityY = 0;
-          object.forceX = 0;
-          object.forceY = 0;
-        }
-        this._initializeObjectPositions();
-        this.movement = false;
-        this.resetOccurred = true;
+      const moved = this._stepSubstep();
+      if (moved === null) {
         return;
       }
+      movementStep = moved;
     }
 
     this.movement = movementStep;
