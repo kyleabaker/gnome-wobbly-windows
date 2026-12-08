@@ -4,10 +4,8 @@
 'use strict';
 
 export class SignalEmitter {
-  constructor() {
-    this._nextSignalId = 1;
-    this._signals = new Map();
-  }
+  _nextSignalId = 1;
+  _signals = new Map();
 
   connect(signalName, callback) {
     const id = this._nextSignalId++;
@@ -23,7 +21,9 @@ export class SignalEmitter {
   }
 
   emit(signalName, ...args) {
-    for (const { signalName: name, callback } of [...this._signals.values()]) {
+    // Snapshot listeners so handlers changed during emit do not alter this pass.
+    const listeners = [...this._signals.values()];
+    for (const { signalName: name, callback } of listeners) {
       if (name === signalName) {
         callback(this, ...args);
       }
@@ -66,17 +66,20 @@ export class MockTimeline extends SignalEmitter {
 }
 
 export class MockDeformEffect {
+  _actor = null;
+  _nTilesX = 0;
+  _nTilesY = 0;
+  invalidatedCount = 0;
+
   constructor(params = {}) {
-    this._actor = null;
-    this._nTilesX = 0;
-    this._nTilesY = 0;
-    this.invalidatedCount = 0;
     if (typeof this._init === 'function') {
       this._init(params);
     }
   }
 
-  _init() {}
+  _init() {
+    // Default no-op GObject initializer overridden by subclasses.
+  }
 
   set_n_tiles(xTiles, yTiles) {
     this._nTilesX = xTiles;
@@ -317,7 +320,7 @@ export class MockGioSettings extends SignalEmitter {
     }
   }
 
-  bind(key, object, property, _flags = 0) {
+  bind(key, object, property) {
     MockGioSettings.unbind(object, property);
     let syncing = false;
     const isBoolean = typeof DEFAULT_MOCK_SETTINGS[key] === 'boolean';
@@ -369,47 +372,42 @@ export class MockGioSettings extends SignalEmitter {
       this.disconnect(changedId);
       object.disconnect(notifyId);
     });
-    void _flags;
+  }
+
+  _getValue(key) {
+    if (this._pending?.has(key)) {
+      const val = this._pending.get(key);
+      return val === RESET_SENTINEL ? DEFAULT_MOCK_SETTINGS[key] : val;
+    }
+    return this._store.get(key);
+  }
+
+  _setValue(key, val) {
+    if (!this.is_writable(key)) return;
+    if (this._pending) {
+      this._pending.set(key, val);
+    } else {
+      this._userKeys.add(key);
+      this._store.set(key, val);
+      this.emit('changed', key);
+      this.emit(`changed::${key}`, key);
+    }
   }
 
   get_double(key) {
-    if (this._pending?.has(key)) {
-      const val = this._pending.get(key);
-      return val === RESET_SENTINEL ? DEFAULT_MOCK_SETTINGS[key] : val;
-    }
-    return this._store.get(key);
+    return this._getValue(key);
   }
 
   set_double(key, val) {
-    if (!this.is_writable(key)) return;
-    if (this._pending) {
-      this._pending.set(key, val);
-    } else {
-      this._userKeys.add(key);
-      this._store.set(key, val);
-      this.emit('changed', key);
-      this.emit(`changed::${key}`, key);
-    }
+    this._setValue(key, val);
   }
 
   get_boolean(key) {
-    if (this._pending?.has(key)) {
-      const val = this._pending.get(key);
-      return val === RESET_SENTINEL ? DEFAULT_MOCK_SETTINGS[key] : val;
-    }
-    return this._store.get(key);
+    return this._getValue(key);
   }
 
   set_boolean(key, val) {
-    if (!this.is_writable(key)) return;
-    if (this._pending) {
-      this._pending.set(key, val);
-    } else {
-      this._userKeys.add(key);
-      this._store.set(key, val);
-      this.emit('changed', key);
-      this.emit(`changed::${key}`, key);
-    }
+    this._setValue(key, val);
   }
 }
 
